@@ -34,8 +34,9 @@ NOTE_LINE = re.compile(r"^\[([^\]]+)\]:? ?(.*)$")
 GENERIC_LABEL = re.compile(r"^(speaker[ _]?\d+|unknown( \d+)?)$", re.IGNORECASE)
 # a speaker here is suggested a name when most of its overlapping time agrees
 SPEAKER_MIN_SHARE = 0.5
-# '  of_13eb...  2026-10-15 - GM Huddle  2026-10-15  26m33s' from plaud recent
-RECENT_LINE = re.compile(r"^\s*(of_\w+)\s{2,}(.+?)\s{2,}(\d{4}-\d{2}-\d{2})\s{2,}(\S+)\s*$")
+# '  f_01a2...  2026-10-15 - GM Huddle  2026-10-15  26m33s' from plaud recent. ids were
+# of_... until december 2026, when plaud moved to f_...
+RECENT_LINE = re.compile(r"^\s*((?:of|f)_\w+)\s{2,}(.+?)\s{2,}(\d{4}-\d{2}-\d{2})\s{2,}(\S+)\s*$")
 # '  email: maya@example.com' from plaud me
 ME_LINE = re.compile(r"^\s+(\w+): (.*)$", re.MULTILINE)
 # the cli's exit code for a missing, invalid or expired token
@@ -92,9 +93,10 @@ def _glob_escape(name):
 
 
 def file_id(link):
-    """the api id for a plaud web link. the web app drops the of_ prefix the api needs."""
+    """the api id for a plaud web link. the web app drops the of_ prefix the api needs on
+    older recordings. newer ones have f_ ids, kept as they are."""
     last = str(link).rstrip("/").rsplit("/", 1)[-1]
-    return last if last.startswith("of_") else f"of_{last}"
+    return last if last.startswith(("of_", "f_")) else f"of_{last}"
 
 
 def plaud_link(note_path):
