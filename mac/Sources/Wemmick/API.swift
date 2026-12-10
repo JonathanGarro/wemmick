@@ -102,6 +102,18 @@ struct Transcript: Codable {
     let path: String
 }
 
+struct ReplaceRequest: Encodable {
+    let find: String
+    let replace: String
+    let vocabulary: Bool
+}
+
+// how many places changed
+struct ReplaceCounts: Decodable {
+    let transcript: Int
+    let note: Int
+}
+
 struct Note: Codable {
     let exists: Bool
     let markdown: String

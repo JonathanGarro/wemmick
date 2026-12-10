@@ -315,6 +315,26 @@ final class Store {
         }
     }
 
+    // fix a misheard word or name throughout a meeting's transcript and note
+    func replace(_ id: String, find: String, with replacement: String, vocabulary: Bool) async -> Bool {
+        var replaced = false
+        await run {
+            let counts: ReplaceCounts = try await API.post(API.meeting(id, "replace"),
+                ReplaceRequest(find: find, replace: replacement, vocabulary: vocabulary))
+            let saved = vocabulary ? " \(replacement) is in the vocabulary for next time." : ""
+            if counts.transcript + counts.note == 0 {
+                show("Found no \(find) as a whole word to replace.\(saved)")
+                return
+            }
+            var places = ["\(counts.transcript) in the transcript"]
+            if counts.note > 0 { places.append("\(counts.note) in the note") }
+            show("Replaced \(find) with \(replacement): \(places.joined(separator: " and ")).\(saved)")
+            replaced = true
+            revision += 1
+        }
+        return replaced
+    }
+
     func reveal(_ id: String) async {
         await run { let _: Ok = try await API.post(API.meeting(id, "reveal")) }
     }

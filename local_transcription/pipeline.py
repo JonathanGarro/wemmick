@@ -619,6 +619,52 @@ def save_note_edits(out_dir, markdown):
     path.write_text(json.dumps(summary, indent=2))
 
 
+# note.json fields that are about the note, not its words
+NOTE_SETTINGS = {"template", "backend", "model", "created", "owner_id", "edited"}
+
+
+def replace_text(out_dir, find, replace):
+    """fix a misheard word or name throughout a meeting, in its transcript and its note,
+    matched as vocabulary variants are: whole words, any case. a hand-edited note is changed
+    as it stands, so its edits are kept. returns the number of changes in each."""
+    out_dir = Path(out_dir)
+    if not find.strip():
+        raise ValueError("there's nothing to find")
+    pattern = vocab.variant_pattern(find)
+    counts = {"transcript": 0, "note": 0}
+
+    def sub(text, where):
+        if not isinstance(text, str):
+            return text
+        # a function, so backslashes in the replacement are taken as they are
+        text, n = pattern.subn(lambda _: replace, text)
+        counts[where] += n
+        return text
+
+    def sub_all(value):
+        if isinstance(value, dict):
+            return {k: v if k in NOTE_SETTINGS else sub_all(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [sub_all(v) for v in value]
+        return sub(value, "note")
+
+    meta, segments, speakers, _ = load_run(out_dir)
+    segments["text"] = segments["text"].map(lambda t: sub(t, "transcript"))
+    summary_path, note_path = out_dir / "note.json", out_dir / "note.md"
+    if summary_path.exists():
+        summary = json.loads(summary_path.read_text())
+        if summary.get("edited") and note_path.exists():
+            before = counts["note"]
+            markdown = sub(note_path.read_text(), "note")
+            if counts["note"] != before:
+                save_note_edits(out_dir, markdown)
+        else:
+            summary_path.write_text(json.dumps(sub_all(summary), indent=2))
+    if counts["transcript"] or counts["note"]:
+        write_outputs(out_dir, segments, speakers, meta)
+    return counts
+
+
 def discard_note_edits(out_dir):
     """go back to the note as the model wrote it, with current names and project."""
     out_dir = Path(out_dir)

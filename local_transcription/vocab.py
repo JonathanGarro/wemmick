@@ -26,7 +26,7 @@ TEMPLATE = """# custom terms and names, one per line. this file is gitignored.
 
 
 # helpers
-def _variant_pattern(variant):
+def variant_pattern(variant):
     # allow any run of spaces or hyphens where the variant has one
     parts = [re.escape(p) for p in re.split(r"[\s-]+", variant.strip()) if p]
     return re.compile(r"(?<!\w)" + r"[\s-]*".join(parts) + r"(?!\w)", re.IGNORECASE)
@@ -47,7 +47,7 @@ def load(path=VOCAB_PATH):
         terms.append(term)
         for variant in variants.split(","):
             if variant.strip():
-                replacements.append((_variant_pattern(variant), term))
+                replacements.append((variant_pattern(variant), term))
     return terms, replacements
 
 
@@ -61,6 +61,18 @@ def build_prompt(terms, names=()):
             break
         kept.append(item)
     return ", ".join(kept) + "." if kept else None
+
+
+def add_variant(term, variant, path=VOCAB_PATH):
+    """have variant replaced with term from now on, adding the term when it is new."""
+    term, variant = term.strip(), variant.strip()
+    rows = entries(path)
+    row = next((r for r in rows if r["term"].lower() == term.lower()), None)
+    if row is None:
+        rows.append({"term": term, "variants": [variant]})
+    elif variant.lower() not in (v.lower() for v in row["variants"]):
+        row["variants"].append(variant)
+    save(rows, path)
 
 
 def apply(text, replacements):

@@ -355,6 +355,13 @@ class KeyRequest(BaseModel):
     key: str
 
 
+class ReplaceRequest(BaseModel):
+    find: str
+    replace: str
+    # also add it to the vocabulary, so later recordings get it right
+    vocabulary: bool = False
+
+
 class NoteText(BaseModel):
     markdown: str
 
@@ -1019,6 +1026,19 @@ def create_app():
             raise HTTPException(400, str(err))
         jobs.auto_note(meeting_id)
         return meeting(meeting_id)
+
+    @app.post("/api/meetings/{meeting_id}/replace")
+    def replace_text(meeting_id: str, request: ReplaceRequest):
+        out_dir = _meeting_dir(meeting_id)
+        if request.vocabulary and any(c in request.replace for c in "=,"):
+            raise HTTPException(400, "a vocabulary term can't hold = or a comma")
+        try:
+            counts = pipeline.replace_text(out_dir, request.find, request.replace)
+            if request.vocabulary and request.replace.strip():
+                vocab.add_variant(request.replace, request.find)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        return counts
 
     @app.post("/api/meetings/{meeting_id}/reveal")
     def reveal(meeting_id: str):

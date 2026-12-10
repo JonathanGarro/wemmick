@@ -394,6 +394,27 @@ struct TranscriptView: View {
     @State private var transcript: Transcript?
     @State private var filter = ""
     @State private var highlighted: Double?
+    // replacing fixes the filter's word throughout the meeting
+    @State private var replacing = false
+    @State private var replacement = ""
+    @State private var addToVocabulary = true
+    @State private var working = false
+
+    // the filter as a whole word, any case, with any spaces or hyphens between its words,
+    // as the server matches it
+    private var wordPattern: NSRegularExpression? {
+        let parts = filter.split { $0.isWhitespace || $0 == "-" }.map { NSRegularExpression.escapedPattern(for: String($0)) }
+        guard !parts.isEmpty else { return nil }
+        return try? NSRegularExpression(pattern: "(?<!\\w)" + parts.joined(separator: "[\\s-]*") + "(?!\\w)",
+                                        options: .caseInsensitive)
+    }
+
+    private var replaceCount: Int {
+        guard let pattern = wordPattern else { return 0 }
+        return (transcript?.turns ?? []).reduce(0) { total, turn in
+            total + pattern.numberOfMatches(in: turn.text, range: NSRange(turn.text.startIndex..., in: turn.text))
+        }
+    }
 
     private var turns: [Turn] {
         let all = transcript?.turns ?? []
@@ -439,15 +460,42 @@ struct TranscriptView: View {
             else if turns.isEmpty { ContentUnavailableView.search(text: filter) }
         }
         .safeAreaInset(edge: .top) {
-            HStack {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .foregroundStyle(.secondary)
-                TextField("Filter the transcript", text: $filter)
-                    .textFieldStyle(.plain)
-                if !filter.isEmpty {
-                    Text("\(turns.count) of \(transcript?.turns.count ?? 0)")
+            VStack(spacing: 6) {
+                HStack {
+                    Image(systemName: "line.3.horizontal.decrease")
                         .foregroundStyle(.secondary)
-                        .font(.caption)
+                    TextField(replacing ? "Find" : "Filter the transcript", text: $filter)
+                        .textFieldStyle(.plain)
+                    if !filter.isEmpty {
+                        Text(replacing ? "\(replaceCount) to replace" : "\(turns.count) of \(transcript?.turns.count ?? 0)")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                            .monospacedDigit()
+                    }
+                    Button { withAnimation { replacing.toggle() } } label: {
+                        Label("Replace", systemImage: "character.cursor.ibeam")
+                    }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(replacing ? store.accentColor : .secondary)
+                    .help(replacing ? "Hide Replace" : "Fix a misheard word or name throughout this meeting")
+                }
+                if replacing {
+                    HStack {
+                        Image(systemName: "arrow.turn.down.right")
+                            .foregroundStyle(.secondary)
+                        TextField("Replace with", text: $replacement)
+                            .textFieldStyle(.plain)
+                            .onSubmit { Task { await replaceAll() } }
+                        Toggle("Add to Vocabulary", isOn: $addToVocabulary)
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                            .help("Also fix it in later recordings, by adding it to the vocabulary")
+                        Button("Replace All") { Task { await replaceAll() } }
+                            .controlSize(.small)
+                            .disabled(!canReplace)
+                            .help("Replace every whole-word match in the transcript and the note")
+                    }
                 }
             }
             .padding(8)
@@ -469,6 +517,25 @@ struct TranscriptView: View {
             }
         }
         .task(id: store.revision) { transcript = try? await API.get(API.meeting(meetingId, "transcript")) }
+    }
+
+    private var canReplace: Bool {
+        let find = filter.trimmingCharacters(in: .whitespaces)
+        let new = replacement.trimmingCharacters(in: .whitespaces)
+        return !working && !find.isEmpty && !new.isEmpty && find != new
+    }
+
+    private func replaceAll() async {
+        guard canReplace else { return }
+        working = true
+        let find = filter.trimmingCharacters(in: .whitespaces)
+        let new = replacement.trimmingCharacters(in: .whitespaces)
+        if await store.replace(meetingId, find: find, with: new, vocabulary: addToVocabulary) {
+            // show where the new word went
+            filter = new
+            replacement = ""
+        }
+        working = false
     }
 
     // a link to a moment opens on the turn it falls in
