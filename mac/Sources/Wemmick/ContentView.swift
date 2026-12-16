@@ -405,11 +405,24 @@ struct MeetingList: View {
         }
     }
 
+    // recordings still being transcribed, at the top of the inbox until their meeting arrives.
+    // a failed one stays only in the sidebar's panel, where it can be dismissed
+    private var pending: [Job] {
+        guard store.section == .inbox, search.isEmpty else { return [] }
+        return store.jobs.filter { $0.kind != "note" && $0.running }
+    }
+
     var body: some View {
         @Bindable var store = store
-        List(shown, selection: $store.picked) { m in
-            MeetingRow(meeting: m)
-                .tag(m.meetingId)
+        List(selection: $store.picked) {
+            ForEach(pending) { job in
+                PendingRow(job: job)
+                    .selectionDisabled()
+            }
+            ForEach(shown) { m in
+                MeetingRow(meeting: m)
+                    .tag(m.meetingId)
+            }
         }
         // right-clicking a picked meeting acts on all of them
         .contextMenu(forSelectionType: String.self) { ids in
@@ -433,12 +446,12 @@ struct MeetingList: View {
         // next row draws over it, so the list is built afresh when its meetings change. it goes
         // by the section's meetings rather than those shown, since rebuilding while searching
         // would take the search field's focus after each letter
-        .id((store.section == .inbox ? store.inbox : store.archive).map(\.meetingId))
+        .id((store.section == .inbox ? store.inbox : store.archive).map(\.meetingId) + pending.map(\.jobId))
         // the delete key, or cmd-delete, on the picked meetings
         .onDeleteCommand { deleting = store.picked }
         .deleteMeetings($deleting)
         .overlay {
-            if shown.isEmpty {
+            if shown.isEmpty && pending.isEmpty {
                 if !search.isEmpty {
                     ContentUnavailableView.search(text: search)
                 } else if store.section == .inbox {
@@ -571,6 +584,45 @@ struct MeetingRow: View {
     private var details: String {
         [meeting.date, meeting.minutes.map { "\(Int($0.rounded())) min" }].compactMap { $0 }.joined(separator: " · ")
     }
+}
+
+// a recording being transcribed, in the inbox in place of the meeting it will become
+struct PendingRow: View {
+    let job: Job
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            if job.status == "processing" {
+                ProgressView(value: job.progress ?? 0)
+                    .controlSize(.small)
+                    .padding(.vertical, 2)
+            }
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text(job.status == "queued" ? "Waiting to transcribe" : (job.step ?? "transcribing").capitalizedFirst)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 5)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    }
+
+    // the file's name without its extension, as the meeting's name will be
+    private var name: String {
+        guard let file = job.file else { return "Recording" }
+        let bare = (file as NSString).deletingPathExtension
+        return bare.isEmpty ? file : bare
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 // a search field at the top of a list column. the toolbar's own search field would sit at the
