@@ -119,7 +119,7 @@ final class Chat {
         await store.run {
             var request = URLRequest(url: API.url(["api", "conversations", id]))
             request.httpMethod = "DELETE"
-            _ = try await URLSession.shared.data(for: request)
+            _ = try await Server.shared.session.data(for: request)
             if id == conversationId { reset() }
             await loadList()
         }

@@ -13,6 +13,11 @@ final class Server {
     // the python that runs it: the app's environment, or the project folder's .venv under swift run
     let python: URL
     private var process: Process?
+    // a secret made each launch and given to the server it starts, which refuses requests
+    // without it, so a web page open in a browser can't reach the library through the port
+    let token: String
+    // every request to the server goes through this, which sends the token
+    let session: URLSession
 
     static let appSupport = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Wemmick")
     // the app was called heron, and boswell before that, with its library, log and bundle id
@@ -20,6 +25,12 @@ final class Server {
     private static let oldNames = ["Heron", "Boswell"]
 
     private init() {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        token = bytes.map { String(format: "%02x", $0) }.joined()
+        let config = URLSessionConfiguration.default
+        config.httpAdditionalHeaders = ["X-Wemmick-Token": token]
+        session = URLSession(configuration: config)
         let env = ProcessInfo.processInfo.environment
         baseURL = URL(string: env["WEMMICK_URL"] ?? "http://127.0.0.1:8765")!
         if let bundled = Bundle.main.resourceURL?.appending(path: "server"),
@@ -75,18 +86,33 @@ final class Server {
         _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     }
 
-    func isUp() async -> Bool {
+    func isUp() async -> Bool { await answer() == 200 }
+
+    // the status the server answers with, or nil when nothing is listening. 401 is a server
+    // started by another launch, which doesn't know this one's token
+    private func answer() async -> Int? {
         var request = URLRequest(url: baseURL.appending(path: "api/state"))
         request.timeoutInterval = 1
-        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        guard let (_, response) = try? await session.data(for: request) else { return nil }
+        return (response as? HTTPURLResponse)?.statusCode
     }
 
     // status is told what's happening while the python packages are installed, the first time
     // or after an update changes them
     func start(status: @escaping @Sendable (String) -> Void = { _ in }) async throws {
         try await adoptOldLibrary()
-        if await isUp() { return }
+        // one this app started that is still loading, as when starting was interrupted
+        if let process, process.isRunning { return try await waitUntilUp(process) }
+        // one left by a launch that crashed stops itself within a couple of seconds
+        var code = await answer()
+        for _ in 0..<20 where code == 401 {
+            try await Task.sleep(for: .milliseconds(500))
+            code = await answer()
+        }
+        if code == 200 { return }
+        if code != nil {
+            throw ServerError("Something else is using port \(baseURL.port ?? 8765), where Wemmick's server runs. Quit it and try again.")
+        }
         try await installPython(status: status)
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
             throw ServerError("Wemmick's Python environment isn't installed at \(python.path).")
@@ -121,12 +147,16 @@ final class Server {
         env["PYTHONPYCACHEPREFIX"] = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/Wemmick/pycache").path
         // the server stops itself when this process goes away
         env["WEMMICK_APP_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        env["WEMMICK_TOKEN"] = token
         p.environment = env
         p.standardOutput = log
         p.standardError = log
         try p.run()
         process = p
+        try await waitUntilUp(p)
+    }
 
+    private func waitUntilUp(_ p: Process) async throws {
         // loading the models' libraries takes a few seconds
         for _ in 0..<300 {
             if await isUp() { return }

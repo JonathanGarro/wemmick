@@ -662,7 +662,7 @@ enum API {
     }
 
     static func data(_ parts: [String], query: [URLQueryItem] = []) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(from: url(parts, query: query))
+        let (data, response) = try await Server.shared.session.data(from: url(parts, query: query))
         try check(data, response)
         return data
     }
@@ -693,7 +693,7 @@ enum API {
     }
 
     private static func send<T: Decodable>(_ request: URLRequest) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Server.shared.session.data(for: request)
         try check(data, response)
         return try decoder.decode(T.self, from: data)
     }

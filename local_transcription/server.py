@@ -3,6 +3,7 @@ other machines. one worker thread runs recordings through the pipeline one at a 
 jobs never compete for the gpu.
 """
 
+import hmac
 import io
 import json
 import os
@@ -20,8 +21,8 @@ from urllib.parse import quote
 
 import numpy as np
 import soundfile as sf
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from local_transcription import (ask, audio, directory, hf, keychain, library, notes, paths, pipeline, plaud, projects,
@@ -388,9 +389,34 @@ FORWARD_PAGE = """<!doctype html>
 """
 
 
+# the names the server answers to. a web page whose own name is made to point at 127.0.0.1
+# (dns rebinding) still sends that name, and is turned away
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+
+
+def guard(app):
+    """a web page open in the browser can send requests to 127.0.0.1 too. the mac app gives
+    the server a secret token when it starts it, and every request but the page that forwards
+    old links has to carry it, in a header a page on another site can't add. run by hand,
+    without WEMMICK_TOKEN, only the host is checked."""
+    token = os.environ.get("WEMMICK_TOKEN", "")
+
+    @app.middleware("http")
+    async def check(request: Request, call_next):
+        host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]")
+        if host not in LOCAL_HOSTS:
+            return JSONResponse({"detail": "unknown host"}, status_code=403)
+        forwarding = request.method == "GET" and request.url.path == "/"
+        sent = request.headers.get("x-wemmick-token", "")
+        if token and not forwarding and not hmac.compare_digest(sent.encode(), token.encode()):
+            return JSONResponse({"detail": "missing or wrong token"}, status_code=401)
+        return await call_next(request)
+
+
 # main
 def create_app():
     app = FastAPI(title="Wemmick", docs_url=None, redoc_url=None)
+    guard(app)
     keychain.load()
     jobs = Jobs()
     pipeline.register_existing()
