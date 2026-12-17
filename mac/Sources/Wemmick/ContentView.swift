@@ -114,6 +114,7 @@ struct ContentView: View {
         }
         .tint(accentTint(store.accent))
         .frame(minWidth: 820, minHeight: 560)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { store.windowWidth = $0 }
     }
 }
 

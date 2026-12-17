@@ -106,6 +106,8 @@ final class Store {
     var installing: String?
     var message: String?
     var importing = false
+    // the main window's width, so the note's side pane can keep to the room the window has
+    var windowWidth: CGFloat?
     // bumped when something outside a view changes its meeting, so the view reloads
     var revision = 0
 

@@ -35,6 +35,15 @@ struct NoteView: View {
     // with no meeting notes folder, a meeting is marked done rather than sent to obsidian
     private var obsidian: Bool { !(note?.notesDir ?? "").isEmpty }
 
+    // where the note starts in the window
+    @State private var noteLeft: CGFloat = 0
+    // the side pane opens at its usual width and keeps its own width after, so in a narrow
+    // window, or one made narrower with the pane open, it ran off the right. its widest is
+    // what the window has left beside the note at 380
+    private var inspectorMax: CGFloat? {
+        store.windowWidth.map { max(320, $0 - noteLeft - 380) }
+    }
+
     var body: some View {
         Group {
             if let job {
@@ -75,8 +84,9 @@ struct NoteView: View {
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
-            .inspectorColumnWidth(min: 320, ideal: 440)
+            .inspectorColumnWidth(min: 320, ideal: min(440, inspectorMax ?? 440), max: inspectorMax)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { noteLeft = $0 }
         .task(id: store.revision) { await load() }
         .onChange(of: job == nil) { if job == nil { Task { await load() } } }
         .onChange(of: text) { scheduleSave() }
