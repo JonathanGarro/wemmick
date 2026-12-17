@@ -41,6 +41,8 @@ final class Recorder {
     static let folder = Server.appSupport.appending(path: "recordings")
 
     var isRecording: Bool { session != nil }
+    // the file being written, which recovering leftover recordings leaves alone
+    var currentFile: URL? { session?.file }
 
     // micOnRight puts the mic on the right channel, matching the mic channel setting.
     // followZoomMute leaves the mic out while you're muted in zoom. audioHijackSession names

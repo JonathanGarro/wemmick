@@ -148,9 +148,14 @@ final class Store {
         jobs.first { $0.kind == "note" && $0.meetingId == meetingId && $0.running }
     }
 
+    // called when the app launches, not by the window, which can close while this is still
+    // going, and again from Try Again. one at a time
+    private var starting = false
+
     func start() async {
-        // the window can close without quitting, and starts this again when it reopens
-        guard !connected else { return }
+        guard !connected, !starting else { return }
+        starting = true
+        defer { starting = false }
         startError = nil
         do {
             try await Server.shared.start { line in
@@ -287,7 +292,7 @@ final class Store {
     // the next time it opens, named after when it started
     private func recoverRecordings() async {
         let files = (try? FileManager.default.contentsOfDirectory(at: Recorder.folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
-        for caf in files where caf.pathExtension == "caf" {
+        for caf in files where caf.pathExtension == "caf" && caf.standardizedFileURL != recorder.currentFile?.standardizedFileURL {
             let started = (try? caf.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
             let time = started.formatted(date: .omitted, time: .shortened).replacingOccurrences(of: ":", with: ".")
             await transcribeRecording(caf, name: "Call at \(time)")

@@ -33,7 +33,6 @@ struct WemmickApp: App {
         Window("Wemmick", id: "main") {
             ContentView()
                 .environment(store)
-                .task { await store.start() }
                 .onOpenURL { store.open(link: $0) }
         }
         .defaultSize(width: 1200, height: 820)
@@ -94,6 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var callDetector = CallDetector(store: store)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // here rather than in the window's task, which closing the window would cancel
+        Task { await store.start() }
         callDetector.start()
         // swift run starts a bare binary, which would otherwise have no dock icon or menu bar
         NSApp.setActivationPolicy(.regular)
