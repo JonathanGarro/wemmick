@@ -115,8 +115,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // closing the window quits, except while recording, which carries on from the menu bar
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !store.recorder.isRecording }
+    // closing the window leaves wemmick running, in the dock and the menu bar, to notice calls
+    // starting, and a recording going carries on. with offering to record switched off and
+    // nothing recording, closing the window quits
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        let offering = UserDefaults.standard.object(forKey: Prefs.offerToRecord) as? Bool ?? true
+        return !offering && !store.recorder.isRecording
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {

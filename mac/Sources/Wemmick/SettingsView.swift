@@ -174,7 +174,7 @@ struct SettingsView: View {
         SettingsSection("Recording") {
             Toggle(isOn: $offerToRecord) {
                 Text("Offer to record calls")
-                Text("A notification with a Record button when Zoom, Teams, FaceTime, Slack or a browser starts using the microphone, and one to stop when the call ends.")
+                Text("A notification with a Record button when Zoom, Teams, FaceTime, Slack or a browser starts using the microphone, and one to stop when the call ends. Wemmick keeps running to watch for calls when you close its window: quit it with ⌘Q.")
             }
             Toggle(isOn: $showInMenuBar) {
                 Text("Show in menu bar")
