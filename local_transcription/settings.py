@@ -5,10 +5,15 @@ each request into an estimated cost.
 """
 
 import json
+import logging
 import os
+import threading
 from pathlib import Path
 
 from local_transcription import paths, templates
+from local_transcription.files import atomic_write_text
+
+log = logging.getLogger(__name__)
 
 # config
 SETTINGS_PATH = paths.DATA_DIR / "settings.json"
@@ -52,16 +57,34 @@ OTHER_PRICES = {
 CACHE_WRITE_FACTOR = 1.25
 # models whose declined requests the api can retry on another model
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"}
+# one read-change-write of the file at a time, so two saves can't drop each other's change
+_lock = threading.RLock()
+
+
+# helpers
+def _saved():
+    """the file as saved, {} when there is none. a broken file is reported, not silently
+    taken as defaults, and anything but an object counts as broken."""
+    try:
+        saved = json.loads(SETTINGS_PATH.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        log.warning("couldn't read %s, using the defaults: %s", SETTINGS_PATH, err)
+        return {}
+    if not isinstance(saved, dict):
+        log.warning("%s doesn't hold settings, using the defaults", SETTINGS_PATH)
+        return {}
+    return saved
 
 
 # main
 def load():
-    try:
-        saved = json.loads(SETTINGS_PATH.read_text())
-    except (OSError, ValueError):
-        saved = {}
-    # before there was a choice, to-dos went to things, so that stays the default where it's installed
-    default_app = "things" if THINGS_APP.exists() else "none"
+    saved = _saved()
+    # before there was a choice, to-dos went to things, so that stays the default where it's
+    # installed. finding to-dos needs claude, so without a key there's nothing to send
+    has_key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+    default_app = "things" if THINGS_APP.exists() and has_key else "none"
     return {"accent": saved.get("accent") if saved.get("accent") in ACCENTS else "blue",
             "claude_model": saved.get("claude_model") if saved.get("claude_model") in MODELS else None,
             "todo_app": saved.get("todo_app") if saved.get("todo_app") in TODO_APPS else default_app,
@@ -82,7 +105,15 @@ def load():
 
 
 def save(**changes):
+    with _lock:
+        return _save(changes)
+
+
+def _save(changes):
     current = load()
+    if "todo_app" not in _saved():
+        # the default to-do app follows whether there's a key, so don't pin it until chosen
+        current.pop("todo_app")
     if changes.get("accent") is not None and changes["accent"] not in ACCENTS:
         raise ValueError(f"accent must be one of {', '.join(ACCENTS)}")
     if changes.get("claude_model") is not None and changes["claude_model"] not in MODELS:
@@ -113,8 +144,7 @@ def save(**changes):
         current.pop("setup_reset", None)
     # unset values aren't kept, so load gives them their defaults
     current = {k: v for k, v in current.items() if v not in ("", None)}
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(current, indent=2))
+    atomic_write_text(SETTINGS_PATH, json.dumps(current, indent=2))
     return current
 
 
@@ -168,15 +198,12 @@ def setup_needed():
 def reset_setup():
     """forget what setup asked for, so it shows again when the app opens, even with a name in
     .env. the library, the keys and tokens in the keychain, and .env itself are left alone."""
-    try:
-        saved = json.loads(SETTINGS_PATH.read_text())
-    except (OSError, ValueError):
-        saved = {}
-    for key in SETUP_KEYS:
-        saved.pop(key, None)
-    saved.update(setup_done=False, setup_reset=True)
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(saved, indent=2))
+    with _lock:
+        saved = _saved()
+        for key in SETUP_KEYS:
+            saved.pop(key, None)
+        saved.update(setup_done=False, setup_reset=True)
+        atomic_write_text(SETTINGS_PATH, json.dumps(saved, indent=2))
 
 
 def claude_model():

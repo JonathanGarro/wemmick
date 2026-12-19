@@ -16,6 +16,10 @@ def assign_words(words, turns):
     """label each word with the speaker whose turn overlaps it most. words with no overlap
     take the nearest turn."""
     words = words.copy()
+    if not len(turns):
+        # no one was heard, so no word has a speaker to take
+        words["speaker"] = pd.Series([None] * len(words), index=words.index, dtype=object)
+        return words
     speakers = []
     for start, end in zip(words["start"], words["end"]):
         overlap = (turns["end"].clip(upper=end) - turns["start"].clip(lower=start)).clip(lower=0)

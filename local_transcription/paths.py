@@ -13,6 +13,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from local_transcription.files import atomic_write_text
+
 # config
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_HOME = Path("~/Library/Application Support/Wemmick").expanduser()
@@ -66,7 +68,7 @@ def _relink_sources(old_data):
         source = Path(meta.get("source") or "")
         if source.is_absolute() and source.is_relative_to(old_data):
             meta["source"] = str(Path("data") / source.relative_to(old_data))
-            run.write_text(json.dumps(meta, indent=2))
+            atomic_write_text(run, json.dumps(meta, indent=2))
 
 
 # main

@@ -26,6 +26,7 @@ settings only affects notes written after.
 import re
 
 from local_transcription import paths
+from local_transcription.files import atomic_write_text
 
 # config
 TEMPLATES_DIR = paths.DATA_DIR / "templates"
@@ -239,8 +240,7 @@ def save(name, template):
     if not NAME.match(name):
         raise ValueError("a template name can have letters, numbers, spaces and simple punctuation")
     check(template)
-    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
-    _path(name).write_text(template.rstrip("\n") + "\n")
+    atomic_write_text(_path(name), template.rstrip("\n") + "\n")
 
 
 def delete(name):

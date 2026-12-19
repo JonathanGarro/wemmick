@@ -13,6 +13,8 @@ projects are a plain list to file meetings under.
 import json
 import shutil
 import sqlite3
+import threading
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
@@ -126,6 +128,10 @@ create table if not exists plaud_hidden (
     plaud_id text primary key,
     hidden text not null
 );
+-- lookups by meeting and by person, which would otherwise scan the whole table
+create index if not exists things_todos_meeting on things_todos(meeting_id);
+create index if not exists entries_person on entries(person_id);
+create index if not exists meeting_speakers_person on meeting_speakers(person_id);
 """
 # columns added after the first release, applied to older databases on open
 ADDED_COLUMNS = {
@@ -138,6 +144,8 @@ ADDED_COLUMNS = {
     "things_todos": {"app": "text"},
 }
 _ready = False
+# the server opens connections from several threads, so only one upgrades the schema
+_ready_lock = threading.Lock()
 
 
 # helpers
@@ -171,11 +179,13 @@ def connect():
     con.execute("pragma foreign_keys = on")
     try:
         if not _ready:
-            con.executescript(SCHEMA)
-            _add_columns(con)
-            _drop_full_name(con)
-            _ready = True
-            _import_legacy(con)
+            with _ready_lock:
+                if not _ready:
+                    con.executescript(SCHEMA)
+                    _add_columns(con)
+                    _drop_full_name(con)
+                    _ready = True
+                    _import_legacy(con)
         with con:
             yield con
     finally:
@@ -210,22 +220,36 @@ def _query(sql, params=()):
 
 
 # people
+def fold(name):
+    """a name as compared: composed accents and full case folding, so José typed either way,
+    or ÉMILE and émile, are the same person. sqlite's nocase only folds ascii."""
+    return unicodedata.normalize("NFC", name.strip()).casefold()
+
+
+def _person_row(con, name):
+    row = con.execute("select person_id from people where name = ?", (name,)).fetchone()
+    if row:
+        return row
+    key = fold(name)
+    return next((r for r in con.execute("select person_id, name from people") if fold(r["name"]) == key), None)
+
+
 def find_person(name):
-    """person id for a name (case-insensitive), or None."""
+    """person id for a name (case-insensitive, accents included), or None."""
     with connect() as con:
-        row = con.execute("select person_id from people where name = ?", (name.strip(),)).fetchone()
+        row = _person_row(con, unicodedata.normalize("NFC", name.strip()))
     return row["person_id"] if row else None
 
 
 def ensure_person(name, con=None):
     """person id for a name, creating the person if needed."""
-    name = name.strip()
+    name = unicodedata.normalize("NFC", name.strip())
     if not name:
         raise ValueError("a person needs a name")
     if con is None:
         with connect() as con:
             return ensure_person(name, con)
-    row = con.execute("select person_id from people where name = ?", (name,)).fetchone()
+    row = _person_row(con, name)
     if row:
         return row["person_id"]
     person_id = _new_id()
@@ -316,7 +340,7 @@ def meeting_project(meeting_id):
 
 def rename_person(person_id, new_name):
     """rename a person. returns the meeting ids whose transcripts need re-rendering."""
-    new_name = new_name.strip()
+    new_name = unicodedata.normalize("NFC", new_name.strip())
     other = find_person(new_name)
     if other and other != person_id:
         raise ValueError(f"{new_name} already exists, merge the two people instead")
@@ -484,9 +508,18 @@ def archive_meeting(meeting_id, sent_path):
                     (_now(), str(sent_path) if sent_path else None, meeting_id))
 
 
-def rename_meeting_id(old_id, new_id):
-    """move a meeting to a new id (its output folder name), keeping its speakers and entries."""
+def meeting_exists(meeting_id):
     with connect() as con:
+        return con.execute("select 1 from meetings where meeting_id = ?", (meeting_id,)).fetchone() is not None
+
+
+def rename_meeting_id(old_id, new_id):
+    """move a meeting to a new id (its output folder name), keeping its speakers and entries.
+    all in one transaction, so a failure changes nothing. raises ValueError when another
+    meeting has the new id."""
+    with connect() as con:
+        if con.execute("select 1 from meetings where meeting_id = ?", (new_id,)).fetchone():
+            raise ValueError(f"there's already a meeting named {new_id}")
         columns = ", ".join(r["name"] for r in con.execute("pragma table_info(meetings)") if r["name"] != "meeting_id")
         # copy, repoint, then delete, so the speaker rows never point at a missing meeting
         con.execute(f"insert into meetings (meeting_id, {columns}) select ?, {columns} from meetings "
@@ -642,6 +675,12 @@ def unarchive_meeting(meeting_id):
 def meeting_sent_path(meeting_id):
     row = _query("select sent_path from meetings where meeting_id = ?", (meeting_id,))
     return row["sent_path"].iloc[0] if len(row) and isinstance(row["sent_path"].iloc[0], str) else None
+
+
+def meetings_sent_to(path):
+    """the ids of meetings whose note was sent to this vault file."""
+    table = _query("select meeting_id from meetings where sent_path = ?", (str(path),))
+    return list(table["meeting_id"]) if len(table) else []
 
 
 def meeting_speaker_rows(meeting_id):

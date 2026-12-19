@@ -10,13 +10,17 @@ lines starting with # are ignored. the file lives under data/ so it is never com
 """
 
 import re
+import threading
 
 from local_transcription import paths
+from local_transcription.files import atomic_write_text
 
 # config
 VOCAB_PATH = paths.DATA_DIR / "vocabulary.txt"
 # whisper reads at most about 220 prompt tokens, so keep the hint well under that
 PROMPT_MAX_CHARS = 600
+# one read-change-write of the file at a time
+_lock = threading.RLock()
 TEMPLATE = """# custom terms and names, one per line. this file is gitignored.
 # terms are passed to whisper as spelling hints. profile names are added automatically.
 # variants after = are replaced with the term in the transcript (case-insensitive, whole words).
@@ -66,13 +70,14 @@ def build_prompt(terms, names=()):
 def add_variant(term, variant, path=VOCAB_PATH):
     """have variant replaced with term from now on, adding the term when it is new."""
     term, variant = term.strip(), variant.strip()
-    rows = entries(path)
-    row = next((r for r in rows if r["term"].lower() == term.lower()), None)
-    if row is None:
-        rows.append({"term": term, "variants": [variant]})
-    elif variant.lower() not in (v.lower() for v in row["variants"]):
-        row["variants"].append(variant)
-    save(rows, path)
+    with _lock:
+        rows = entries(path)
+        row = next((r for r in rows if r["term"].lower() == term.lower()), None)
+        if row is None:
+            rows.append({"term": term, "variants": [variant]})
+        elif variant.lower() not in (v.lower() for v in row["variants"]):
+            row["variants"].append(variant)
+        save(rows, path)
 
 
 def apply(text, replacements):
@@ -106,12 +111,12 @@ def save(rows, path=VOCAB_PATH):
             raise ValueError(f"{term} can't hold = or a comma")
         variants = [v.strip() for v in row.get("variants", []) if v.strip() and "=" not in v]
         lines.append(f"{term} = {', '.join(variants)}" if variants else term)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(TEMPLATE + "\n" + "\n".join(lines) + ("\n" if lines else ""))
+    with _lock:
+        atomic_write_text(path, TEMPLATE + "\n" + "\n".join(lines) + ("\n" if lines else ""))
 
 
 def ensure_template(path=VOCAB_PATH):
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(TEMPLATE)
+    with _lock:
+        if not path.exists():
+            atomic_write_text(path, TEMPLATE)
     return path

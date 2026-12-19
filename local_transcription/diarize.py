@@ -7,7 +7,8 @@ from local_transcription import hf
 
 # config
 DIARIZATION_REPO = hf.DIARIZATION_REPO
-MIN_SPEAKERS = 2
+# a recording may be one person talking, so one speaker is allowed
+MIN_SPEAKERS = 1
 MAX_SPEAKERS = 8
 # speech regions closer than this are joined, and each region is padded on both sides
 REGION_GAP_S = 2.0

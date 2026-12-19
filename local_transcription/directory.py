@@ -9,11 +9,13 @@ Organizations folders next to it.
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 import yaml
 
 from local_transcription import settings
+from local_transcription.files import atomic_write_text
 
 # config
 KEYS = ("teams", "organizations")
@@ -23,6 +25,12 @@ NEW_NOTE = "---\nnotes:\nteams:\norganizations:\n---\n# {name}\n## Context\n\n##
 
 
 # helpers
+def _key(name):
+    """a name as compared. mac file names often keep accents decomposed, so compose them
+    first, then fold case fully rather than ascii only."""
+    return unicodedata.normalize("NFC", str(name)).casefold()
+
+
 def people_dir():
     return settings.folder("people_dir")[0]
 
@@ -48,14 +56,14 @@ def _names(value):
 
 
 def _index():
-    """{lowercase name: {"teams", "organizations"}} for every note in the people folder."""
+    """{folded name: {"teams", "organizations"}} for every note in the people folder."""
     folder = people_dir()
     if not folder or not folder.is_dir():
         return {}
     found = {}
     for path in folder.glob("*.md"):
         meta = _frontmatter(path.read_text(encoding="utf-8", errors="replace"))
-        found[path.stem.lower()] = {key: _names(meta.get(key)) for key in KEYS}
+        found[_key(path.stem)] = {key: _names(meta.get(key)) for key in KEYS}
     return found
 
 
@@ -82,7 +90,7 @@ def _set_list(text, key, values):
 def details(name, index=None):
     """{"teams", "organizations"} from a person's note, empty lists if they have none."""
     index = _index() if index is None else index
-    return index.get(name.lower(), {key: [] for key in KEYS})
+    return index.get(_key(name), {key: [] for key in KEYS})
 
 
 def all_details():
@@ -97,12 +105,12 @@ def save(name, teams=None, organizations=None):
         raise ValueError("choose your Obsidian people folder in Settings")
     if "/" in name:
         raise ValueError(f"{name} can't be a note name")
-    path = next((p for p in folder.glob("*.md") if p.stem.lower() == name.lower()), folder / f"{name}.md")
+    path = next((p for p in folder.glob("*.md") if _key(p.stem) == _key(name)), folder / f"{name}.md")
     text = path.read_text(encoding="utf-8") if path.exists() else NEW_NOTE.format(name=name)
     for key, values in (("teams", teams), ("organizations", organizations)):
         if values is not None:
             text = _set_list(text, key, list(dict.fromkeys(v.strip() for v in values if v.strip())))
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text)
 
 
 def lookup_names(kind):
@@ -113,8 +121,8 @@ def lookup_names(kind):
     found = {}
     lookup_dir = folder.parent / LOOKUP_FOLDERS[kind] if folder else None
     if lookup_dir and lookup_dir.is_dir():
-        found.update({p.stem.lower(): p.stem for p in lookup_dir.glob("*.md")})
+        found.update({_key(p.stem): p.stem for p in lookup_dir.glob("*.md")})
     for person in _index().values():
         for name in person[kind]:
-            found.setdefault(name.lower(), name)
+            found.setdefault(_key(name), name)
     return sorted(found.values(), key=str.lower)
