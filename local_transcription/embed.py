@@ -4,6 +4,9 @@ enrollment clips and meeting speakers both go through this module so their vecto
 live in the same space.
 """
 
+import gc
+import sys
+
 import numpy as np
 
 from local_transcription.diarize import DIARIZATION_REPO
@@ -116,3 +119,12 @@ class Embedder:
                 vector, seconds = normalize(self.inference.crop(audio, Segment(s, e))), e - s
             result[speaker] = (vector, seconds)
         return result
+
+
+def release():
+    """give back the memory speaker embedding used on the gpu. embedders aren't kept between
+    jobs, so this collects them and empties torch's mps cache. safe to call any time."""
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.backends.mps.is_available():
+        torch.mps.empty_cache()

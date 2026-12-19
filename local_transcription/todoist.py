@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 from local_transcription import keychain
 
@@ -38,13 +39,17 @@ def token():
     return _stored() or os.environ.get(ACCOUNT, "").strip() or None
 
 
-def _request(method, path, params=None, body=None):
+def _request(method, path, params=None, body=None, request_id=None):
     key = token()
     if not key:
-        raise RuntimeError("no Todoist token, add one in Settings")
+        raise RuntimeError("No Todoist token. Add one in Settings")
     url = f"{API_URL}/{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    if request_id:
+        # todoist makes a task once per request id, so a retried request can't make it twice
+        headers["X-Request-Id"] = request_id
     request = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                                     headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
             return json.loads(response.read() or b"null")
@@ -53,7 +58,11 @@ def _request(method, path, params=None, body=None):
             raise RuntimeError("Todoist didn't accept the token. Replace it in Settings") from None
         raise RuntimeError(f"Todoist answered {err.code}: {err.read().decode(errors='replace')[:200]}") from None
     except urllib.error.URLError as err:
-        raise RuntimeError(f"couldn't reach Todoist: {err.reason}") from None
+        raise RuntimeError(f"Couldn't reach Todoist: {err.reason}") from None
+    except TimeoutError:
+        raise RuntimeError(f"Todoist didn't answer within {TIMEOUT_S} seconds. Try again") from None
+    except ValueError:
+        raise RuntimeError("Todoist sent back something that isn't JSON. Try again") from None
 
 
 def _all_projects():
@@ -70,7 +79,7 @@ def _all_projects():
 def save_token(value):
     value = value.strip()
     if len(value) < 20 or " " in value:
-        raise ValueError("that doesn't look like a Todoist API token, which is 40 letters and numbers")
+        raise ValueError("That doesn't look like a Todoist API token, which is 40 letters and numbers")
     keychain.put(ACCOUNT, value)
     _cache["projects"] = None
 
@@ -129,7 +138,7 @@ def add_todo(title, notes="", project_id="", when="", deadline=""):
         body["due_date"] = when
     if deadline:
         body["deadline_date"] = deadline
-    return str(_request("POST", "tasks", body=body)["id"])
+    return str(_request("POST", "tasks", body=body, request_id=str(uuid.uuid4()))["id"])
 
 
 def link(todo_id):

@@ -1,6 +1,8 @@
 """audio normalization and channel handling with ffmpeg."""
 
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -20,11 +22,19 @@ VAD_THRESHOLD_DB = -40.0
 VAD_MIN_GAP_S = 0.8
 VAD_MIN_SPEECH_S = 0.3
 VAD_PAD_S = 0.2
+# analyze reads the decoded audio this many frames at a time, so a long file never sits in memory
+ANALYZE_BLOCK_FRAMES = 1 << 18
+# keys and tokens ffmpeg has no use for, kept out of its environment
+SECRET_ENV = ("ANTHROPIC_API_KEY", "WEMMICK_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "TODOIST_API_TOKEN")
 
 
 # helpers
+def _env():
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+
+
 def _run(cmd):
-    result = subprocess.run(cmd, capture_output=True)
+    result = subprocess.run(cmd, capture_output=True, env=_env())
     if result.returncode != 0:
         raise RuntimeError(result.stderr.decode(errors="replace").strip())
     return result.stdout
@@ -49,27 +59,72 @@ def decode(src, channels):
     return np.frombuffer(raw, dtype=np.float32).reshape(-1, channels)
 
 
+def _mono_output(dst, pan=None):
+    # ffmpeg options for one 16 khz mono wav output, of the channels in pan if given
+    args = ["-af", f"pan=mono|c0={pan}"] if pan else []
+    return args + ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(dst)]
+
+
 def _write_mono(src, dst, pan=None):
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
-    if pan:
-        cmd += ["-af", f"pan=mono|c0={pan}"]
-    cmd += ["-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", str(dst)]
-    _run(cmd)
+    _run(["ffmpeg", "-y", "-v", "error", "-i", str(src), *_mono_output(dst, pan)])
+
+
+def _mix(info):
+    """how normalize mixes a file down: a description, and the pan for it, or None for all."""
+    if info["channels"] == 1:
+        return "mono source", None
+    desc = ", ".join(f"ch{i} {db:.1f} dB" for i, db in enumerate(info["levels"]))
+    live = info["live"]
+    if len(live) == info["channels"]:
+        return f"downmix ({desc})", None
+    return f"kept ch{live} ({desc})", "+".join(f"{1 / len(live):.4f}*c{i}" for i in live)
+
+
+def _sums(src, channels):
+    """frames, and per channel the sum, the sum of squares, and the sum of channel 0 times
+    channel 1, read from ffmpeg in blocks. each block is float32, the sums float64."""
+    count, total, squares, cross = 0, np.zeros(channels), np.zeros(channels), 0.0
+    frame_bytes = 4 * channels
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(src), "-ar", str(SAMPLE_RATE),
+                                    "-f", "f32le", "-"], stdout=subprocess.PIPE, stderr=errors, env=_env())
+        try:
+            while raw := process.stdout.read(ANALYZE_BLOCK_FRAMES * frame_bytes):
+                usable = len(raw) - len(raw) % frame_bytes
+                block = np.frombuffer(raw[:usable], dtype=np.float32).reshape(-1, channels)
+                count += len(block)
+                total += block.sum(axis=0, dtype=np.float64)
+                squares += np.square(block).sum(axis=0, dtype=np.float64)
+                if channels == 2:
+                    cross += float(np.dot(block[:, 0].astype(np.float64), block[:, 1]))
+        finally:
+            process.stdout.close()
+            returncode = process.wait()
+        if returncode != 0:
+            errors.seek(0)
+            raise RuntimeError(errors.read().decode(errors="replace").strip())
+    return count, total, squares, cross
 
 
 # main
 def analyze(src):
-    """probe a file and, for multichannel audio, measure per-channel levels and correlation."""
+    """probe a file and, for multichannel audio, measure per-channel levels and correlation.
+    the audio streams through in blocks, so a long recording doesn't need gigabytes."""
     info = probe(src)
     info.update(levels=None, correlation=None, live=list(range(info["channels"])))
     if info["channels"] == 1:
         return info
-    samples = decode(src, info["channels"]).astype(np.float64)
-    levels = 20 * np.log10(np.sqrt((samples ** 2).mean(axis=0)) + 1e-12)
+    count, total, squares, cross = _sums(src, info["channels"])
+    n = max(count, 1)
+    levels = 20 * np.log10(np.sqrt(squares / n) + 1e-12)
     info["levels"] = [round(float(db), 1) for db in levels]
     info["live"] = [i for i, db in enumerate(levels) if db >= levels.max() - DEAD_CHANNEL_DB]
     if info["channels"] == 2:
-        info["correlation"] = round(float(np.corrcoef(samples[:, 0], samples[:, 1])[0, 1]), 3)
+        # pearson correlation from the running sums. a silent channel has none
+        variance = squares - total ** 2 / n
+        covariance = cross - total[0] * total[1] / n
+        if variance.min() > 0:
+            info["correlation"] = round(float(np.clip(covariance / np.sqrt(variance[0] * variance[1]), -1, 1)), 3)
     return info
 
 
@@ -83,18 +138,21 @@ def normalize(src, dst, info=None):
     """convert any input to 16 khz mono 16-bit wav. near-silent channels are dropped
     instead of mixed in. returns the analysis with a short description added."""
     info = info or analyze(src)
-    if info["channels"] == 1:
-        how = "mono source"
-        _write_mono(src, dst)
-    else:
-        desc = ", ".join(f"ch{i} {db:.1f} dB" for i, db in enumerate(info["levels"]))
-        live = info["live"]
-        if len(live) == info["channels"]:
-            how = f"downmix ({desc})"
-            _write_mono(src, dst)
-        else:
-            how = f"kept ch{live} ({desc})"
-            _write_mono(src, dst, "+".join(f"{1 / len(live):.4f}*c{i}" for i in live))
+    how, pan = _mix(info)
+    _write_mono(src, dst, pan)
+    return {**info, "channel_handling": how}
+
+
+def prepare(src, dst, info=None, channel_files=None):
+    """normalize, and write each of channel_files, a dict of channel number to path, as its
+    own mono wav, all in one ffmpeg run, so the source is decoded once rather than once per
+    file. returns what normalize does."""
+    info = info or analyze(src)
+    how, pan = _mix(info)
+    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src), *_mono_output(dst, pan)]
+    for channel, path in (channel_files or {}).items():
+        cmd += _mono_output(path, f"c{channel}")
+    _run(cmd)
     return {**info, "channel_handling": how}
 
 

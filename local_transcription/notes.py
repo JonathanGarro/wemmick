@@ -12,9 +12,11 @@ two backends: "local" runs an mlx model on this mac and nothing leaves the machi
 """
 
 import difflib
+import gc
 import json
 import os
 import re
+import sys
 from datetime import datetime
 
 from local_transcription import keychain, library, settings, templates, todos
@@ -214,12 +216,20 @@ def run_local(system, user, progress=None):
     return text, model_name
 
 
+def release():
+    """give back the memory a local model used. the model isn't kept between notes, so this
+    collects what's left of it and empties mlx's cache. safe to call any time."""
+    gc.collect()
+    if "mlx.core" in sys.modules:
+        sys.modules["mlx.core"].clear_cache()
+
+
 def run_claude(system, user, progress=None):
     import anthropic
 
     keychain.load()
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise RuntimeError("no Anthropic API key, add one in Settings or use the local backend")
+        raise RuntimeError("No Anthropic API key. Add one in Settings, or choose a model on this Mac")
     model_name = _models()["claude_model"]
     if progress:
         progress(f"sending the transcript text to {model_name}")

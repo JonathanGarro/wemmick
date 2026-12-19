@@ -26,7 +26,7 @@ def app(key=None):
     """the chosen app's module. raises when to-dos are off."""
     key = key or current()
     if key not in APPS:
-        raise RuntimeError("no to-do app is chosen, pick one in Settings")
+        raise RuntimeError("No to-do app is chosen. Pick one in Settings")
     return APPS[key]["module"]
 
 

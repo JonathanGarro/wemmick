@@ -41,6 +41,13 @@ RECENT_LINE = re.compile(r"^\s*((?:of|f)_\w+)\s{2,}(.+?)\s{2,}(\d{4}-\d{2}-\d{2}
 ME_LINE = re.compile(r"^\s+(\w+): (.*)$", re.MULTILINE)
 # the cli's exit code for a missing, invalid or expired token
 AUTH_FAILED = 2
+# how long a cli call or a stalled download may take before it's given up on. signing in
+# waits up to two minutes for the browser, so it gets longer
+CLI_TIMEOUT_S = 120
+LOGIN_TIMEOUT_S = 180
+DOWNLOAD_TIMEOUT_S = 60
+# keys and tokens the cli has no use for, kept out of its environment
+SECRET_ENV = ("ANTHROPIC_API_KEY", "WEMMICK_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "TODOIST_API_TOKEN")
 
 
 # helpers
@@ -55,10 +62,24 @@ def _words(text):
     return re.findall(r"[a-z0-9']+", text.lower())
 
 
-def _cli(*args):
-    result = subprocess.run(["plaud", *args], capture_output=True, text=True)
+def _run(args, timeout=CLI_TIMEOUT_S):
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    try:
+        return subprocess.run(["plaud", *args], capture_output=True, text=True, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Plaud didn't answer within {timeout // 60} minutes. Try again") from None
+
+
+def _failure(result):
+    # the cli's last line says what went wrong, when it says anything
+    lines = (result.stderr or result.stdout).strip().splitlines()
+    return RuntimeError(lines[-1] if lines else f"The Plaud command failed (exit code {result.returncode})")
+
+
+def _cli(*args, timeout=CLI_TIMEOUT_S):
+    result = _run(args, timeout)
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout).strip().splitlines()[-1])
+        raise _failure(result)
     return result.stdout
 
 
@@ -68,11 +89,11 @@ def installed():
 
 def account():
     """who is signed in to plaud, as a dict of email and name, or None when nobody is."""
-    result = subprocess.run(["plaud", "me"], capture_output=True, text=True)
+    result = _run(["me"])
     if result.returncode == AUTH_FAILED:
         return None
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout).strip().splitlines()[-1])
+        raise _failure(result)
     fields = dict(ME_LINE.findall(result.stdout))
     return {"email": fields.get("email"), "name": fields.get("nickname")}
 
@@ -80,7 +101,7 @@ def account():
 def login():
     """sign in to plaud in the browser. the cli opens the sign in page and waits, up to two
     minutes, for plaud to send the browser back to it. a signed in account is left as it is."""
-    _cli("login")
+    _cli("login", timeout=LOGIN_TIMEOUT_S)
 
 
 def logout():
@@ -114,14 +135,19 @@ def download_audio(plaud_id, folder, stem, progress=None):
         raise RuntimeError(f"plaud gave no audio link for {plaud_id}")
     target = Path(folder) / f"{stem}{Path(url.split('?', 1)[0]).suffix or '.ogg'}"
     partial = target.with_name(target.name + ".partial")
-    with urllib.request.urlopen(url) as response, partial.open("wb") as f:
-        total, done = int(response.headers.get("Content-Length") or 0) or None, 0
-        while chunk := response.read(1 << 20):
-            f.write(chunk)
-            done += len(chunk)
-            if progress:
-                progress(done, total)
-    partial.replace(target)
+    try:
+        # the timeout is per read, so a long download is fine and a stalled one gives up
+        with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_S) as response, partial.open("wb") as f:
+            total, done = int(response.headers.get("Content-Length") or 0) or None, 0
+            while chunk := response.read(1 << 20):
+                f.write(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     return target
 
 

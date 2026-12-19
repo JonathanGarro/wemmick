@@ -14,6 +14,10 @@ from local_transcription import settings
 # config
 # projects are read again after this long, so new ones show up
 PROJECTS_TTL_S = 60
+# the first use waits on macos asking whether wemmick may control the app, so this is generous
+OSASCRIPT_TIMEOUT_S = 120
+# keys and tokens osascript has no use for, kept out of its environment
+SECRET_ENV = ("ANTHROPIC_API_KEY", "WEMMICK_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "TODOIST_API_TOKEN")
 # where projects outside any area are grouped
 NO_AREA = "No Area"
 
@@ -60,15 +64,21 @@ on run argv
   set {theTitle, theNotes, projectId, theWhen, theDeadline} to argv
   tell application "Things3"
     set t to make new to do with properties {name:theTitle, notes:theNotes}
-    if projectId is not "" then set project of t to project id projectId
-    if theWhen is "today" then
-      schedule t for (current date)
-    else if theWhen is "tomorrow" then
-      schedule t for ((current date) + 1 * days)
-    else if theWhen is not "" then
-      schedule t for my isoDate(theWhen)
-    end if
-    if theDeadline is not "" then set due date of t to my isoDate(theDeadline)
+    -- a to-do left half made, say in the inbox when its project is gone, is taken back out
+    try
+      if projectId is not "" then set project of t to project id projectId
+      if theWhen is "today" then
+        schedule t for (current date)
+      else if theWhen is "tomorrow" then
+        schedule t for ((current date) + 1 * days)
+      else if theWhen is not "" then
+        schedule t for my isoDate(theWhen)
+      end if
+      if theDeadline is not "" then set due date of t to my isoDate(theDeadline)
+    on error errText number errNum
+      delete t
+      error errText number errNum
+    end try
     return id of t
   end tell
 end run
@@ -79,12 +89,18 @@ _cache = {"at": 0, "projects": None}
 
 # helpers
 def _osascript(script, *args):
-    result = subprocess.run(["osascript", "-", *args], input=script, capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-", *args], input=script, capture_output=True, text=True,
+                                env=env, timeout=OSASCRIPT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Things didn't answer. If macOS is asking whether Wemmick may control Things, "
+                           "answer it, then try again") from None
     if result.returncode != 0:
         message = result.stderr.strip()
         if "-1743" in message:
             message = "Wemmick isn't allowed to control Things. Allow it in System Settings, Privacy & Security, Automation"
-        raise RuntimeError(message or "things did not answer")
+        raise RuntimeError(message or "Things didn't answer")
     return result.stdout
 
 

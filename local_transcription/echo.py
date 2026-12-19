@@ -44,15 +44,18 @@ def _adaptive_filter(mic, ref):
     bins = BLOCK + 1
     blocks = len(mic) // BLOCK
     weights = np.zeros((parts, bins), complex)
-    history = np.zeros((parts, bins), complex)
+    # the reference's recent blocks, newest first. each block is written twice, parts apart,
+    # so history is always one slice of the ring with no copying
+    ring = np.zeros((2 * parts, bins), complex)
     power = np.full(bins, 1e-6)
     out = np.zeros(blocks * BLOCK, np.float32)
     echo = np.zeros(blocks * BLOCK, np.float32)
     previous = np.zeros(BLOCK)
     for b in range(blocks):
         frame = ref[b * BLOCK:(b + 1) * BLOCK]
-        history = np.roll(history, 1, axis=0)
-        history[0] = np.fft.rfft(np.concatenate([previous, frame]))
+        head = (parts - 1 - b) % parts
+        ring[head] = ring[head + parts] = np.fft.rfft(np.concatenate([previous, frame]))
+        history = ring[head:head + parts]
         previous = frame
         estimate = np.fft.irfft((weights * history).sum(axis=0))[BLOCK:]
         error = mic[b * BLOCK:(b + 1) * BLOCK] - estimate

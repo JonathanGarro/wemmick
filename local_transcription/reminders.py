@@ -6,12 +6,17 @@ date, and when there's none the to-do's when is. a to-do with both is reminded a
 when day. the first use asks for permission to control reminders.
 """
 
+import os
 import subprocess
 import time
 import urllib.parse
 
 # config
 PROJECTS_TTL_S = 60
+# the first use waits on macos asking whether wemmick may control the app, so this is generous
+OSASCRIPT_TIMEOUT_S = 120
+# keys and tokens osascript has no use for, kept out of its environment
+SECRET_ENV = ("ANTHROPIC_API_KEY", "WEMMICK_TOKEN", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "TODOIST_API_TOKEN")
 # a reminder's id from applescript is x-apple-reminder://<uuid>, and this opens it
 SHOW_URL = "x-apple-reminderkit://REMCDReminder/{}"
 REMIND_HOUR = 9
@@ -54,12 +59,18 @@ on run argv
       set theList to list id listId
     end if
     set r to make new reminder at end of theList with properties {name:theTitle, body:theNotes}
-    if theDeadline is not "" then
-      set allday due date of r to my dayOf(theDeadline)
-      if theWhen is not "" then set remind me date of r to (my dayOf(theWhen)) + (remindHour as integer) * hours
-    else if theWhen is not "" then
-      set allday due date of r to my dayOf(theWhen)
-    end if
+    -- a reminder left half made is taken back out
+    try
+      if theDeadline is not "" then
+        set allday due date of r to my dayOf(theDeadline)
+        if theWhen is not "" then set remind me date of r to (my dayOf(theWhen)) + (remindHour as integer) * hours
+      else if theWhen is not "" then
+        set allday due date of r to my dayOf(theWhen)
+      end if
+    on error errText number errNum
+      delete r
+      error errText number errNum
+    end try
     return id of r
   end tell
 end run
@@ -70,12 +81,18 @@ _cache = {"at": 0, "projects": None}
 
 # helpers
 def _osascript(script, *args):
-    result = subprocess.run(["osascript", "-", *args], input=script, capture_output=True, text=True)
+    env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-", *args], input=script, capture_output=True, text=True,
+                                env=env, timeout=OSASCRIPT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Reminders didn't answer. If macOS is asking whether Wemmick may control Reminders, "
+                           "answer it, then try again") from None
     if result.returncode != 0:
         message = result.stderr.strip()
         if "-1743" in message:
             message = "Wemmick isn't allowed to control Reminders. Allow it in System Settings, Privacy & Security, Automation"
-        raise RuntimeError(message or "reminders did not answer")
+        raise RuntimeError(message or "Reminders didn't answer")
     return result.stdout
 
 

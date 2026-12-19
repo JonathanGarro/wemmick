@@ -1,6 +1,8 @@
 """speech recognition backends. both return a words dataframe: word, start, end, probability."""
 
+import gc
 import re
+import sys
 
 import numpy as np
 import pandas as pd
@@ -130,3 +132,15 @@ def transcribe_faster(wav, language=None, regions=None):
     words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
              for seg in segments for w in (seg.words or [])]
     return pd.DataFrame(words, columns=WORD_COLUMNS), info.language
+
+
+def release():
+    """let go of the whisper model mlx_whisper keeps loaded between calls, and the memory
+    mlx holds for reuse. safe to call any time, a later transcription loads it again."""
+    transcribe_module = sys.modules.get("mlx_whisper.transcribe")
+    if transcribe_module is not None:
+        transcribe_module.ModelHolder.model = None
+        transcribe_module.ModelHolder.model_path = None
+    gc.collect()
+    if "mlx.core" in sys.modules:
+        sys.modules["mlx.core"].clear_cache()
