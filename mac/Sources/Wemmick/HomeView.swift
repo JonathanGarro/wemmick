@@ -6,18 +6,40 @@ struct HomeView: View {
     @State private var stats: HomeStats?
     @State private var storage: Storage?
     @State private var freeing = false
+    // the stats couldn't be read, shown with a way to try again instead of a spinner
+    @State private var loadError: String?
 
     var body: some View {
         Group {
-            if let stats { content(stats) } else { ProgressView() }
+            if let stats {
+                content(stats)
+            } else if let loadError {
+                ContentUnavailableView {
+                    Label("Could Not Load Your Data", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(loadError)
+                } actions: {
+                    Button("Try Again") { Task { await load() } }
+                }
+            } else {
+                ProgressView()
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Data")
-        .task(id: store.revision) {
-            stats = try? await API.get(["api", "home"])
-            storage = try? await API.get(["api", "storage"])
-            if store.people.isEmpty { await store.loadPeople() }
+        .task(id: store.revision) { await load() }
+    }
+
+    private func load() async {
+        loadError = nil
+        do {
+            stats = try await API.get(["api", "home"])
+        } catch {
+            if stats == nil { loadError = error.localizedDescription }
         }
+        // the storage card is left out when it can't be read, rather than holding up the rest
+        storage = try? await API.get(["api", "storage"])
+        if store.people.isEmpty { await store.loadPeople() }
     }
 
     private func content(_ s: HomeStats) -> some View {
@@ -278,7 +300,7 @@ struct StorageBar: View {
                 Text(bytes(total)).font(.title.weight(.semibold)).monospacedDigit()
                 Text("used, \(bytes(storage.freeBytes)) free on this Mac").foregroundStyle(.secondary)
                 Spacer()
-                Button("Free Up Space...", action: freeUp)
+                Button("Free Up Space…", action: freeUp)
                     .disabled(storage.recordings.isEmpty)
             }
             GeometryReader { geo in
@@ -336,14 +358,14 @@ struct FreeUpSpace: View {
             HStack {
                 Button("Select Archived") { picked = Set(recordings.filter { $0.archived != nil }.map(\.id)) }
                     .help("Pick every recording whose meeting is done")
-                Text(picked.isEmpty ? "Pick recordings, with cmd or shift for more than one"
+                Text(picked.isEmpty ? "Pick recordings, with ⌘ or ⇧ for more than one"
                      : "\(picked.count) picked, \(bytes(pickedBytes))")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Delete Recordings...", role: .destructive) { confirming = true }
+                Button("Delete Recordings…", role: .destructive) { confirming = true }
                     .disabled(picked.isEmpty)
             }
         }

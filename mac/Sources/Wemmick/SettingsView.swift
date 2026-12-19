@@ -31,6 +31,7 @@ struct SettingsView: View {
     // whether reading zoom's menu is allowed, checked again when wemmick comes back to the front
     @State private var accessibilityAllowed = ZoomMute.allowed()
     @State private var plaud: PlaudAccount?
+    @State private var plaudSetupShown = false
     @AppStorage(Prefs.settingsTab) private var tab = SettingsTab.general
 
     var body: some View {
@@ -89,7 +90,7 @@ struct SettingsView: View {
         .sheet(isPresented: $enteringHFToken) {
             KeySheet(title: "Hugging Face Token",
                      message: "Create a read token on Hugging Face, with the account that accepted the speaker detection model's terms. It's saved in the macOS Keychain.",
-                     placeholder: "hf_...", linkTitle: "Open Hugging Face's Token Settings",
+                     placeholder: "hf_…", linkTitle: "Open Hugging Face's Token Settings",
                      link: URL(string: "https://huggingface.co/settings/tokens")!) { token in
                 await tokenAction { try await API.put(["api", "settings", "hf"], ["key": token]) }
             }
@@ -105,7 +106,7 @@ struct SettingsView: View {
         .confirmationDialog("Reset setup?", isPresented: $confirmReset) {
             Button("Reset Setup", role: .destructive) { Task { await resetSetup() } }
         } message: {
-            Text("Your name, the notes model, mic channel, Obsidian folders, to-do app and template go back to unset, and setup opens until you finish it. Meetings, people, keys and tokens stay. Values in .env fill in again.")
+            Text("Your name, the notes model, mic channel, Obsidian folders, to-do app and template go back to unset, and setup opens until you finish it. Meetings, people, keys and tokens stay.\(envExists ? " Values in .env fill in again." : "")")
         }
         .confirmationDialog("Remove the Todoist token?", isPresented: $confirmRemoveToken) {
             Button("Remove Token", role: .destructive) { Task { await tokenAction { try await API.delete(["api", "settings", "todoist"]) } } }
@@ -256,10 +257,10 @@ struct SettingsView: View {
             }
             HStack {
                 if let chosen = templates?.templates.first(where: { $0.name == s.noteTemplate }) {
-                    Button(chosen.builtIn ? "View..." : "Edit...") {
+                    Button(chosen.builtIn ? "View…" : "Edit…") {
                         editing = TemplateDraft(name: chosen.name, text: chosen.text, builtIn: chosen.builtIn, original: chosen.name)
                     }
-                    Button("Duplicate...") {
+                    Button("Duplicate…") {
                         editing = TemplateDraft(name: "\(chosen.name) Copy", text: chosen.text, builtIn: false, original: nil)
                     }
                 }
@@ -283,14 +284,14 @@ struct SettingsView: View {
                         .buttonStyle(.borderedProminent)
                         .help("Copy the key into the Keychain and take it out of .env")
                 }
-                Button(s.key == nil ? "Add Key..." : "Replace Key...") { enteringKey = true }
+                Button(s.key == nil ? "Add Key…" : "Replace Key…") { enteringKey = true }
                 if s.key != nil {
                     Button(checking ? "Checking" : "Check") { Task { await checkKey() } }
                         .disabled(checking)
                         .help("Make a free request to Anthropic to see that the key works")
                 }
                 if s.keySource == "keychain" {
-                    Button("Remove Key...", role: .destructive) { confirmRemove = true }
+                    Button("Remove Key…", role: .destructive) { confirmRemove = true }
                 }
                 Spacer()
                 if let check {
@@ -318,7 +319,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            Text("Usage")
+            Text("Usage").font(.headline)
         } footer: {
             Text("Estimated from list prices for the requests this app makes, counted from when usage tracking was added. Anything else using the same key isn't included, and the Anthropic Console has the exact bill.")
                 .foregroundStyle(.secondary)
@@ -383,9 +384,20 @@ struct SettingsView: View {
                 plaudAccount
                     .disabled(!plaudEnabled)
             } else {
-                // node first if it's missing, since npm comes with it, then the cli
+                // most people don't use plaud, so how to set it up waits behind a disclosure
+                DisclosureGroup("Using Plaud?", isExpanded: $plaudSetupShown) {
+                    plaudInstall(s)
+                }
+                // installed while wemmick was open, it's found when this shows again
+                .task { await reloadSettings() }
+            }
+        }
+    }
+
+    // node first if it's missing, since npm comes with it, then the cli
+    private func plaudInstall(_ s: SettingsState) -> some View {
                 let node = s.nodeInstalled ?? true
-                LabeledContent {
+                return LabeledContent {
                     HStack {
                         if !node {
                             Link("Get Node.js", destination: URL(string: "https://nodejs.org/en/download")!)
@@ -401,10 +413,6 @@ struct SettingsView: View {
                     Text(node ? "Importing from Plaud needs Plaud's command line tool. Copy the command, run it in Terminal, then click Check Again."
                          : "Importing from Plaud needs Plaud's command line tool, which runs on Node.js. Install Node.js, then copy the command, run it in Terminal, and click Check Again.")
                 }
-                // installed while wemmick was open, it's found when this shows again
-                .task { await reloadSettings() }
-            }
-        }
     }
 
     // the transcription and speaker models, and the token one needs
@@ -422,7 +430,7 @@ struct SettingsView: View {
                      : "Needed once, to download the speaker detection model, after accepting its terms on Hugging Face.")
             }
             HStack {
-                Button(s.hfToken == nil ? "Add Token..." : "Replace Token...") { enteringHFToken = true }
+                Button(s.hfToken == nil ? "Add Token…" : "Replace Token…") { enteringHFToken = true }
                 if s.hfToken != nil {
                     Button("Check") { Task { hfCheck = try? await API.post(["api", "settings", "hf", "check"]) } }
                 }
@@ -445,9 +453,9 @@ struct SettingsView: View {
     private func about(_ s: SettingsState) -> some View {
         SettingsSection("About") {
             HStack {
-                Button("Run Setup Again...") { store.showSetup = true }
+                Button("Run Setup Again…") { store.showSetup = true }
                     .help("Go through setup again, starting from what's set now")
-                Button("Reset Setup...", role: .destructive) { confirmReset = true }
+                Button("Reset Setup…", role: .destructive) { confirmReset = true }
                     .help("Forget what setup asked for, and show it whenever Wemmick opens until it's finished")
             }
             if let current = store.updates.current {
@@ -476,26 +484,30 @@ struct SettingsView: View {
                     .truncationMode(.middle)
             } label: {
                 Text("Library folder")
-                Text("Recordings, meetings, settings and templates. WEMMICK_HOME in .env can move it.")
+                Text(envExists ? "Recordings, meetings, settings and templates. WEMMICK_HOME in .env can move it."
+                     : "Recordings, meetings, settings and templates.")
             }
-            LabeledContent("Server code") {
-                Button(Server.shared.serverDir.path) { NSWorkspace.shared.activateFileViewerSelecting([Server.shared.serverDir]) }
-                    .buttonStyle(.link)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            // for working on wemmick itself, so out of the way
+            DisclosureGroup("Advanced") {
+                LabeledContent("Server code") {
+                    Button(Server.shared.serverDir.path) { NSWorkspace.shared.activateFileViewerSelecting([Server.shared.serverDir]) }
+                        .buttonStyle(.link)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                LabeledContent("Server", value: Server.shared.baseURL.absoluteString)
             }
-            LabeledContent("Server", value: Server.shared.baseURL.absoluteString)
             if let licenses = Bundle.main.resourceURL?.appending(path: "licenses"),
                FileManager.default.fileExists(atPath: licenses.path) {
                 LabeledContent {
                     Button("Show Licenses") { NSWorkspace.shared.open(licenses) }
                 } label: {
                     Text("Licenses")
-                    Text("Wemmick is MIT licensed. It includes ffmpeg, under the LGPL 2.1, and uv, under MIT or Apache 2.0.")
+                    Text("Wemmick is MIT licensed. It includes ffmpeg, under the LGPL 2.1, uv, under MIT or Apache 2.0, and Sparkle, under MIT. The models it downloads have their own terms: Whisper is MIT, Qwen3 is Apache 2.0, and pyannote's speaker model is used under the terms accepted on Hugging Face.")
                 }
             }
             LabeledContent {
-                Button("Report a Bug...") { BugReport.start() }
+                Button("Report a Bug…") { BugReport.start() }
             } label: {
                 Text("Reporting a problem")
                 Text("Saves a copy of the log with what's set up, and opens a new issue on GitHub to attach it to. No keys or transcripts, though log lines name meetings.")
@@ -507,7 +519,19 @@ struct SettingsView: View {
                 .buttonStyle(.link)
                 .help(Server.shared.logFile.path)
             }
+            LabeledContent {
+                EmptyView()
+            } label: {
+                Text("Uninstalling")
+                Text("Move Wemmick to the Trash, then delete what it keeps elsewhere: the library folder above, the models in ~/.cache/huggingface, uv's Python in ~/.local/share/uv/python, and ~/Library/Caches/Wemmick.")
+            }
         }
+    }
+
+    // whether the library has a .env, the only time its settings are worth mentioning
+    private var envExists: Bool {
+        guard let dir = settings?.libraryDir else { return false }
+        return FileManager.default.fileExists(atPath: URL(fileURLWithPath: dir).appending(path: ".env").path)
     }
 
     @ViewBuilder
@@ -518,7 +542,7 @@ struct SettingsView: View {
             } else if plaud?.signedIn == true {
                 Button("Sign Out") { Task { await plaudAction(["api", "plaud", "logout"]) } }
             } else if plaud != nil {
-                Button("Sign In...") { Task { await plaudAction(["api", "plaud", "login"]) } }
+                Button("Sign In…") { Task { await plaudAction(["api", "plaud", "login"]) } }
                     .buttonStyle(.borderedProminent)
                     .help("Open Plaud's sign in page in your browser")
             } else {
@@ -536,7 +560,7 @@ struct SettingsView: View {
     }
 
     private var plaudHint: String {
-        guard let plaud else { return "Checking..." }
+        guard let plaud else { return "Checking…" }
         if plaud.signingIn { return "Finish signing in in your browser. This page updates when you're done." }
         if plaud.signedIn { return "Signed in as \(plaud.email ?? plaud.name ?? "your Plaud account")." }
         return "Sign in to see your recordings on the Plaud page. It opens in your browser."
@@ -577,7 +601,7 @@ struct SettingsView: View {
                     Button("Reset") { Task { await save(change("")) } }
                         .help("Go back to the folder in .env, if it names one")
                 }
-                Button("Choose...") {
+                Button("Choose…") {
                     let panel = NSOpenPanel()
                     panel.canChooseFiles = false
                     panel.canChooseDirectories = true
@@ -666,13 +690,13 @@ struct SettingsView: View {
                  : "Kept in the macOS Keychain.")
         }
         HStack {
-            Button(s.todoistToken == nil ? "Add Token..." : "Replace Token...") { enteringToken = true }
+            Button(s.todoistToken == nil ? "Add Token…" : "Replace Token…") { enteringToken = true }
             if s.todoistToken != nil {
                 Button("Check") { Task { tokenCheck = try? await API.post(["api", "settings", "todoist", "check"]) } }
                     .help("Ask Todoist for your projects to see that the token works")
             }
             if s.todoistSource == "keychain" {
-                Button("Remove Token...", role: .destructive) { confirmRemoveToken = true }
+                Button("Remove Token…", role: .destructive) { confirmRemoveToken = true }
             }
             Spacer()
             if let tokenCheck {
@@ -747,8 +771,8 @@ struct SettingsView: View {
             Text(label).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .padding(14)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func modelHint(_ s: SettingsState) -> String {
@@ -804,7 +828,7 @@ struct KeySheet: View {
     @Environment(\.dismiss) private var dismiss
     var title = "Anthropic API Key"
     var message = "Paste a key from the Anthropic Console. It's saved in the macOS Keychain and only shown masked after this."
-    var placeholder = "sk-ant-..."
+    var placeholder = "sk-ant-…"
     var linkTitle = "Open the Anthropic Console"
     var link = URL(string: "https://console.anthropic.com/settings/keys")!
     let save: (String) async -> Bool
@@ -923,7 +947,7 @@ struct TemplateEditor: View {
             }
             HStack {
                 if !draft.builtIn, draft.original != nil {
-                    Button("Delete...", role: .destructive) { confirmDelete = true }
+                    Button("Delete…", role: .destructive) { confirmDelete = true }
                 }
                 Spacer()
                 Button(draft.builtIn ? "Done" : "Cancel", role: .cancel) { dismiss() }
@@ -936,7 +960,7 @@ struct TemplateEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 820, height: 560)
+        .frame(minWidth: 720, idealWidth: 820, minHeight: 500, idealHeight: 560)
         .confirmationDialog("Delete \(draft.original ?? "")?", isPresented: $confirmDelete) {
             Button("Delete Template", role: .destructive) { Task { await delete() } }
         } message: {

@@ -23,6 +23,8 @@ struct VocabularyView: View {
     @State private var used = 0
     @State private var max = 0
     @State private var loaded = false
+    // the list couldn't be read, shown with a way to try again instead of a spinner
+    @State private var loadError: String?
     @State private var newTerm = ""
     @State private var newVariants = ""
     @State private var saveTask: Task<Void, Never>?
@@ -88,7 +90,15 @@ struct VocabularyView: View {
 
     @ViewBuilder
     private var terms: some View {
-        if !loaded {
+        if !loaded, let loadError {
+            ContentUnavailableView {
+                Label("Could Not Load Vocabulary", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(loadError)
+            } actions: {
+                Button("Try Again") { Task { await load() } }
+            }
+        } else if !loaded {
             ProgressView().frame(maxWidth: .infinity)
         } else if rows.isEmpty {
             ContentUnavailableView("No Terms Yet", systemImage: "character.book.closed",
@@ -164,9 +174,14 @@ struct VocabularyView: View {
     }
 
     private func load() async {
-        guard let state: Vocabulary = try? await API.get(["api", "vocabulary"]) else { return }
-        apply(state)
-        loaded = true
+        loadError = nil
+        do {
+            let state: Vocabulary = try await API.get(["api", "vocabulary"])
+            apply(state)
+            loaded = true
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 
     private func apply(_ state: Vocabulary) {

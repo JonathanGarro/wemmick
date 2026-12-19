@@ -1,7 +1,7 @@
 import SwiftUI
 
 // the setup shown when the app is first opened, a step at a time: your name, the speaker
-// detection model, what writes notes, where they go, and the to-do app. each step saves as
+// detection model, what writes notes, where they go, the to-do app, and recording calls. each step saves as
 // you leave it, everything but your name can be skipped, and all of it is in settings later
 struct SetupView: View {
     @Environment(Store.self) private var store
@@ -17,36 +17,88 @@ struct SetupView: View {
     @State private var check: KeyCheck?
     @State private var working = false
     @State private var error: String?
+    // the settings couldn't be read, so setup shows why instead of a spinner
+    @State private var loadError: String?
+    // bumped to have the model list read again after a download starts from here
+    @State private var downloadsKick = 0
+    @AppStorage(Prefs.offerToRecord) private var offerToRecord = true
 
     enum Step: Int, CaseIterable {
-        case welcome, name, models, notes, folder, todos, done
+        case welcome, name, models, notes, folder, todos, calls, done
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
                 if let settings {
-                    VStack(alignment: .leading, spacing: 0) { page(settings) }
+                    // a scroll view so a long page, or larger text, doesn't clip
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) { page(settings) }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                } else if let loadError {
+                    loadFailed(loadError)
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(28)
-            Divider()
-            footer
-                .padding(.horizontal, 28)
-                .padding(.vertical, 14)
+            if settings != nil {
+                Divider()
+                footer
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 14)
+            }
         }
-        .frame(width: 600, height: 470)
+        .frame(width: 600, height: 500)
         .interactiveDismissDisabled()
-        .task {
-            settings = try? await API.get(["api", "settings"])
-            name = settings?.owner ?? ""
-            // a mac too small for the large model starts on claude, whose notes are better than the small model's
-            backend = settings?.setupNeeded == true && settings?.localModel == "small" ? "claude" : settings?.summaryBackend ?? "local"
+        .task { await load() }
+    }
+
+    private func load() async {
+        loadError = nil
+        do {
+            let s: SettingsState = try await API.get(["api", "settings"])
+            settings = s
+            name = s.owner ?? ""
+            // claude only when its key is saved already: a mac too small for the large model starts
+            // on it then, whose notes are better than the small model's. otherwise the local model
+            backend = s.key == nil ? "local"
+                : s.setupNeeded && s.localModel == "small" ? "claude" : s.summaryBackend
+        } catch {
+            loadError = error.localizedDescription
         }
     }
+
+    // setup can't be dismissed, so a server that doesn't answer needs a way out
+    private func loadFailed(_ message: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text("Wemmick couldn't load its settings").font(.headline)
+            Text(message)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(4)
+            HStack {
+                Button("Quit Wemmick") { NSApp.terminate(nil) }
+                Button("Continue Later") {
+                    store.showSetup = false
+                    dismiss()
+                }
+                Button("Try Again") { Task { await load() } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static let termsUrl = URL(string: "https://huggingface.co/pyannote/speaker-diarization-community-1")!
 
     // pages
 
@@ -85,16 +137,16 @@ struct SetupView: View {
                 .foregroundStyle(.secondary)
             if !s.modelReady {
                 VStack(alignment: .leading, spacing: 6) {
-                    Link("1. Accept the speaker model's terms", destination: URL(string: s.hfTermsUrl)!)
+                    Link("1. Accept the speaker model's terms", destination: URL(string: s.hfTermsUrl) ?? Self.termsUrl)
                     Link("2. Create a read token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
                     Text("3. Paste the token here, then download")
                 }
                 .padding(.top, 10)
                 HStack {
-                    SecureField(s.hfToken == nil ? "hf_..." : "Saved. Paste another to replace it", text: $hfToken)
+                    SecureField(s.hfToken == nil ? "hf_…" : "Saved. Paste another to replace it", text: $hfToken)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 320)
-                    Button(working ? "Checking" : "Save and Check") { Task { await saveHFToken() } }
+                    Button(working ? "Checking…" : "Save and Check") { Task { await saveHFToken() } }
                         .disabled(working || (hfToken.isEmpty && s.hfToken == nil))
                 }
                 .padding(.top, 4)
@@ -105,6 +157,7 @@ struct SetupView: View {
                 }
             }
             ModelDownloads(tokenReady: s.hfToken != nil || s.modelReady)
+                .id(downloadsKick)
                 .padding(.top, 14)
             Text("They keep downloading if you continue.")
                 .font(.callout)
@@ -131,12 +184,18 @@ struct SetupView: View {
                         .foregroundStyle(.green)
                         .padding(.top, 8)
                 } else {
-                    SecureField("sk-ant-...", text: $claudeKey)
+                    SecureField("sk-ant-…", text: $claudeKey)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 320)
                         .padding(.top, 8)
                     Link("Create a key in the Anthropic Console", destination: URL(string: "https://console.anthropic.com/settings/keys")!)
                         .font(.callout)
+                    if claudeKey.isEmpty {
+                        Text("Paste a key to continue with Claude, or choose the model on this Mac.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                    }
                 }
             }
         case .folder:
@@ -149,7 +208,7 @@ struct SetupView: View {
                     .truncationMode(.middle)
                     .foregroundStyle(s.meetingNotesDir == nil ? .secondary : .primary)
                 Spacer()
-                Button("Choose...") { chooseFolder(s) }
+                Button("Choose…") { chooseFolder(s) }
             }
             .padding(.top, 12)
         case .todos:
@@ -172,9 +231,15 @@ struct SetupView: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)
             }
+        case .calls:
+            header("Recording calls", "record.circle")
+            Text("When Zoom, Teams, FaceTime, Slack or a browser starts using the microphone, Wemmick offers to record the call in a notification, and to stop when it ends. It lives in the menu bar too, so you can record with the window closed.")
+                .foregroundStyle(.secondary)
+            Toggle("Offer to record calls", isOn: $offerToRecord)
+                .padding(.top, 12)
         case .done:
             header("You're set", "checkmark.seal")
-            Text("Drop a recording on the window, or press Cmd+O, to transcribe your first meeting. The first time you confirm who's who, Wemmick learns their voices, so later meetings name them on their own.")
+            Text("Click Record Call, drop a recording on the window, or press ⌘O to transcribe your first meeting. The first time you confirm who's who, Wemmick learns their voices, so later meetings name them on their own.")
             Text("Everything you chose is in Settings.")
                 .foregroundStyle(.secondary)
                 .padding(.top, 8)
@@ -206,8 +271,13 @@ struct SetupView: View {
             Button(step == .done ? "Start Using Wemmick" : "Continue") { Task { await next() } }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(working || (step == .name && name.trimmingCharacters(in: .whitespaces).isEmpty))
+                .disabled(working || (step == .name && name.trimmingCharacters(in: .whitespaces).isEmpty) || needsClaudeKey)
         }
+    }
+
+    // claude can't write notes without a key, so continuing waits for one
+    private var needsClaudeKey: Bool {
+        step == .notes && backend == "claude" && settings?.key == nil && claudeKey.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     // saving
@@ -227,9 +297,13 @@ struct SetupView: View {
             switch step {
             case .name:
                 settings = try await API.put(["api", "settings"], SettingsChange(owner: name.trimmingCharacters(in: .whitespaces)))
-            case .models where !hfToken.isEmpty:
-                settings = try await API.put(["api", "settings", "hf"], ["key": hfToken])
-                hfToken = ""
+            case .models:
+                if !hfToken.isEmpty {
+                    settings = try await API.put(["api", "settings", "hf"], ["key": hfToken])
+                    hfToken = ""
+                }
+                // "they keep downloading if you continue" has to be true, so start them here
+                if settings?.hfToken != nil { await startDownloads() }
             case .notes:
                 if backend == "claude", !claudeKey.isEmpty {
                     settings = try await API.put(["api", "settings", "key"], ["key": claudeKey])
@@ -272,10 +346,18 @@ struct SetupView: View {
                 settings = try await API.put(["api", "settings", "hf"], ["key": hfToken])
                 hfToken = ""
             }
-            check = try await API.post(["api", "settings", "hf", "check"])
+            let result: KeyCheck = try await API.post(["api", "settings", "hf", "check"])
+            check = result
+            if result.ok { await startDownloads() }
         } catch {
             check = KeyCheck(ok: false, error: error.localizedDescription)
         }
+    }
+
+    // starts the downloads in the background; a failure shows in the model list rather than blocking setup
+    private func startDownloads() async {
+        let _: ModelsState? = try? await API.post(["api", "models", "download"])
+        downloadsKick += 1
     }
 
     private func chooseFolder(_ s: SettingsState) {

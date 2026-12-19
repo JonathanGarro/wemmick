@@ -7,12 +7,25 @@ struct ModelDownloads: View {
     let tokenReady: Bool
     @State private var state: ModelsState?
     @State private var error: String?
+    // the list couldn't be read, so there's nothing to show but the error
+    @State private var loadError: String?
 
     private var missing: [ModelInfo] { (state?.models ?? []).filter { !$0.ready } }
     private var running: Bool { state?.download.running == true }
+    // without a token, the models that don't need one still download
+    private var canDownload: Bool { tokenReady || missing.contains { !$0.gated } }
+    private var gatedBlocked: Bool { !tokenReady && missing.contains(where: \.gated) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let loadError, state == nil {
+                HStack {
+                    Label(loadError, systemImage: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                        .lineLimit(3)
+                    Button("Try Again") { Task { await load() } }
+                }
+            }
             ForEach(state?.models ?? [], id: \.repo) { model in
                 row(model)
             }
@@ -24,9 +37,10 @@ struct ModelDownloads: View {
             if !missing.isEmpty && !running {
                 HStack {
                     Button("Download \(missing.count == 1 ? "It" : "Them")") { Task { await download() } }
-                        .disabled(missing.contains(where: \.gated) && !tokenReady)
-                    if missing.contains(where: \.gated) && !tokenReady {
-                        Text("Add a Hugging Face token first").foregroundStyle(.secondary)
+                        .disabled(!canDownload)
+                    if gatedBlocked {
+                        Text(canDownload ? "The speaker model waits for a Hugging Face token" : "Add a Hugging Face token first")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -62,7 +76,12 @@ struct ModelDownloads: View {
     }
 
     private func load() async {
-        state = try? await API.get(["api", "models"])
+        do {
+            state = try await API.get(["api", "models"])
+            loadError = nil
+        } catch {
+            loadError = "Couldn't list the models: \(error.localizedDescription)"
+        }
         // a download started earlier, from setup say, is followed until it's done
         while state?.download.running == true, !Task.isCancelled {
             try? await Task.sleep(for: .seconds(0.5))

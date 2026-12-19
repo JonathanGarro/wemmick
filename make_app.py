@@ -62,6 +62,8 @@ NOTARY_PROFILE = "wemmick"
 SPARKLE_ACCOUNT = "wemmick"
 # the app installs only updates signed with the private half of this, which is in the keychain
 SPARKLE_PUBLIC_KEY = "oP8JDWXFPAvYIe3S8gxUhe3W1pXeneUYtvVCAR5ngkE="
+# shown in finder's get info and the about window, as the license has it
+COPYRIGHT = "© 2026 Jonathan Garro"
 SPARKLE_BIN = MAC_DIR / ".build" / "artifacts" / "sparkle" / "Sparkle" / "bin"
 RELEASES = "https://github.com/JonathanGarro/wemmick/releases"
 # attached to every release, so this always finds the newest
@@ -390,6 +392,9 @@ def main():
         "either the MIT license or the Apache License 2.0, in LICENSE-MIT and LICENSE-APACHE.\n")
     (licenses / "wemmick").mkdir()
     shutil.copy2(BASE_DIR / "LICENSE", licenses / "wemmick" / "LICENSE")
+    # sparkle is mit, which asks for its notice to go along with the framework
+    (licenses / "sparkle").mkdir()
+    shutil.copy2(SPARKLE_BIN.parent / "LICENSE", licenses / "sparkle" / "LICENSE")
     print(subprocess.run([uv, "--version"], capture_output=True, text=True).stdout.strip(), "goes in the app")
     with (contents / "Info.plist").open("wb") as f:
         plistlib.dump({"CFBundleName": APP_NAME, "CFBundleDisplayName": APP_NAME,
@@ -403,7 +408,8 @@ def main():
                                              "CFBundleURLSchemes": URL_SCHEMES}],
                        # checks once a day without asking first, and installs updates on quit
                        "SUFeedURL": FEED_URL, "SUPublicEDKey": SPARKLE_PUBLIC_KEY,
-                       "SUEnableAutomaticChecks": True, "SUAutomaticallyUpdate": True}, f)
+                       "SUEnableAutomaticChecks": True, "SUAutomaticallyUpdate": True,
+                       "NSHumanReadableCopyright": COPYRIGHT}, f)
     if identity == "-":
         print("no apple development certificate, so macos will ask for folder access again after each rebuild")
     # the helpers are signed first, since the app's signature covers the code inside it
