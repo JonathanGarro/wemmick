@@ -7,6 +7,7 @@ the mac app in mac/ starts this itself, so it is only run by hand to work on the
 """
 
 import os
+import secrets
 import signal
 import sys
 import threading
@@ -67,9 +68,14 @@ def main():
     # the library moves out of the project folder the first time this version runs
     paths.migrate()
     print(f"serving on http://{HOST}:{PORT}, python {sys.version.split()[0]}, library in {paths.HOME}")
+    if not os.environ.get("WEMMICK_TOKEN"):
+        # run by hand, the server still wants a token. send it as the x-wemmick-token header
+        os.environ["WEMMICK_TOKEN"] = secrets.token_urlsafe(32)
+        print(f"no WEMMICK_TOKEN set, using {os.environ['WEMMICK_TOKEN']} for this run")
     if pid := os.environ.get("WEMMICK_APP_PID"):
         exit_with_app(int(pid))
-    uvicorn.run(create_app(), host=HOST, port=PORT, log_level="warning")
+    # WEMMICK_PORT runs a second server beside the app's, for working on it
+    uvicorn.run(create_app(), host=HOST, port=int(os.environ.get("WEMMICK_PORT") or PORT), log_level="warning")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@ other machines. one worker thread runs recordings through the pipeline one at a 
 jobs never compete for the gpu.
 """
 
+import errno
+import glob
 import hmac
 import io
 import json
@@ -25,8 +27,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from local_transcription import (ask, audio, directory, hf, keychain, library, notes, paths, pipeline, plaud, projects,
-                                 render, settings, templates, things, todoist, todos, vocab)
+from local_transcription import (ask, asr, audio, directory, embed, files, hf, keychain, library, notes, paths,
+                                 pipeline, plaud, projects, render, settings, templates, things, todoist, todos, vocab)
 
 # config
 DATA_DIR = paths.DATA_DIR
@@ -40,6 +42,12 @@ STEPS = {"analyzing audio": 0.02, "diarizing": 0.10, "transcribing": 0.35,
 # note jobs, the token count moves the bar between writing and done
 NOTE_STEPS = {"summarizing": 0.05, "loading": 0.10, "sending": 0.30, "writing the summary": 0.25}
 NOTE_EXPECTED_TOKENS = 1500
+# the queue, kept on disk so work survives a quit or a crash
+JOBS_FILE = DATA_DIR / "jobs.json"
+# a finished job stays in the list this long, a failed one until it's dismissed
+DONE_KEEP_S = 300
+# a finished question is kept this long for the page to collect its answer
+ASK_KEEP_S = 600
 
 
 # helpers
@@ -69,11 +77,46 @@ def _meeting_dir(meeting_id):
         raise HTTPException(404, str(err))
 
 
+def _safe_id(meeting_id):
+    """a meeting id that names a folder directly inside outputs/, whether or not it's there.
+    anything else, such as ../ or a full path, is a 404."""
+    try:
+        return pipeline.check_meeting_id(meeting_id)
+    except ValueError as err:
+        raise HTTPException(404, str(err))
+
+
+def _plain_env():
+    """the environment for the commands the server runs, without the api key or tokens."""
+    return {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()),
+            "LANG": os.environ.get("LANG", "en_US.UTF-8")}
+
+
+def _volume_trash(path):
+    """the trash for a file on another disk: .Trashes/<uid> at the top of that disk."""
+    mount = Path(path).resolve().parent
+    while not os.path.ismount(mount) and mount != mount.parent:
+        mount = mount.parent
+    trash = mount / ".Trashes" / str(os.getuid())
+    trash.mkdir(parents=True, exist_ok=True)
+    return trash
+
+
 def _trash(path):
-    """move a file or folder to the trash, so a deletion can be undone from the finder."""
+    """move a file or folder to the trash, so a deletion can be undone from the finder. a
+    file on another disk goes to that disk's trash, since it can't be moved across."""
     trash = Path.home() / ".Trash"
     trash.mkdir(exist_ok=True)
-    os.rename(path, _unique_path(trash, path.name))
+    try:
+        os.rename(path, _unique_path(trash, path.name))
+    except OSError as err:
+        if err.errno != errno.EXDEV:
+            raise
+        try:
+            other = _volume_trash(path)
+            os.rename(path, _unique_path(other, path.name))
+        except OSError as err:
+            raise RuntimeError(f"couldn't move {path.name} to the trash: {err.strerror or err}")
 
 
 def _size(path):
@@ -87,8 +130,9 @@ def _size(path):
 def _own_recording(meeting_id):
     """a meeting's original recording, when it's in the library's data folder rather than
     somewhere else on the mac."""
-    run = pipeline.OUTPUT_DIR / meeting_id / "run.json"
-    if not run.exists():
+    try:
+        run = pipeline.meeting_dir(meeting_id) / "run.json"
+    except ValueError:
         return None
     source = pipeline.source_path(json.loads(run.read_text()))
     if source.exists() and source.resolve().is_relative_to(paths.DATA_DIR.resolve()):
@@ -96,9 +140,9 @@ def _own_recording(meeting_id):
     return None
 
 
-def _dated_name(name):
+def _dated_name(name, fallback=None):
     """'2026-10-16 - Zoom Call.mp3' stays as it is. a date elsewhere in the name moves to the
-    front, and a name with no date gets today's."""
+    front, and a name with no date gets the fallback date, else today's."""
     path = Path(name)
     found = render.DATE_PATTERN.search(path.stem)
     if found and found.start() == 0:
@@ -107,8 +151,18 @@ def _dated_name(name):
         parts = [path.stem[:found.start()].strip(" -_"), path.stem[found.end():].strip(" -_")]
         date, rest = found.group(1), " ".join(p for p in parts if p)
     else:
-        date, rest = datetime.now().date().isoformat(), path.stem.strip(" -_")
+        date, rest = fallback or datetime.now().date().isoformat(), path.stem.strip(" -_")
     return f"{date} - {rest}{path.suffix}" if rest else f"{date}{path.suffix}"
+
+
+def _free_name(name):
+    """name, or name with ' (2)' and up added, so neither data/ nor outputs/ has it yet."""
+    path, n = Path(name), 2
+    candidate = name
+    while (DATA_DIR / candidate).exists() or (pipeline.OUTPUT_DIR / Path(candidate).stem).exists():
+        candidate = f"{path.stem} ({n}){path.suffix}"
+        n += 1
+    return candidate
 
 
 def _plaud_file(recording):
@@ -131,10 +185,18 @@ def _unique_path(folder, name):
 
 # jobs
 class Jobs:
+    """the queue of recordings and notes to work through. it's kept in data/jobs.json, so work
+    queued or under way when the app quit is picked up at the next launch, and a failed job
+    stays until it's retried or removed."""
+
     def __init__(self):
         self.items = []
         self.lock = threading.Lock()
+        # auto_note checks for a queued note and adds one in a single step
+        self.note_lock = threading.Lock()
         self.queue = queue.Queue()
+        for job in self._restore():
+            self.queue.put(job)
         threading.Thread(target=self._work, daemon=True).start()
 
     def add(self, path, source_type, meeting_id=None):
@@ -155,24 +217,161 @@ class Jobs:
                "progress": 0.0, "error": None, **fields}
         with self.lock:
             self.items.append(job)
+            self._save()
         self.queue.put(job)
         return job
 
+    def _save(self):
+        """write the jobs to disk. called with the lock held."""
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            files.atomic_write_text(JOBS_FILE, json.dumps(self.items, indent=1, default=str))
+        except OSError:
+            # the queue still works for this session
+            traceback.print_exc()
+
+    def _restore(self):
+        """the jobs saved last time: failed ones as they were, unfinished ones queued again
+        while their recording is still there. returns the ones to queue."""
+        try:
+            saved = json.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else []
+        except (OSError, ValueError):
+            traceback.print_exc()
+            saved = []
+        queued = []
+        for job in saved if isinstance(saved, list) else []:
+            if not isinstance(job, dict) or not job.get("job_id") or job.get("kind") not in ("transcribe", "note"):
+                continue
+            if job.get("status") == "failed":
+                self.items.append(job)
+                continue
+            if job.get("status") not in ("queued", "processing"):
+                continue
+            job = {**job, "status": "queued", "step": "waiting", "progress": 0.0, "error": None, "detail": None}
+            state = self._resumable(job)
+            if state == "queue":
+                self.items.append(job)
+                queued.append(job)
+            elif state == "gone":
+                self.items.append({**job, "status": "failed", "step": "failed", "finished": time.time(),
+                                   "error": "Wemmick quit before this finished, and its recording is gone"})
+        with self.lock:
+            self._save()
+        if queued:
+            print(f"picked up {len(queued)} unfinished job(s) from the last run")
+        return queued
+
+    @staticmethod
+    def _resumable(job):
+        """'queue' for work to pick up again, 'done' for work that finished before the quit,
+        'gone' when what it needs is no longer there."""
+        if job["kind"] == "note":
+            return "queue" if (pipeline.OUTPUT_DIR / (job.get("meeting_id") or "") / "run.json").is_file() else "gone"
+        path = Path(job["path"]) if job.get("path") else None
+        if job.get("plaud_id") and not (path and path.exists()):
+            # downloaded again when it starts
+            job["path"] = None
+            return "queue"
+        if not path or not path.exists():
+            return "gone"
+        if job.get("meeting_id"):
+            return "queue"
+        return "done" if (pipeline.OUTPUT_DIR / path.stem / "run.json").exists() else "queue"
+
+    @staticmethod
+    def _can_retry(job):
+        if job["status"] != "failed":
+            return False
+        if job["kind"] == "note":
+            return (pipeline.OUTPUT_DIR / (job.get("meeting_id") or "") / "run.json").is_file()
+        return bool(job.get("plaud_id")) or bool(job.get("path") and Path(job["path"]).exists())
+
     def snapshot(self):
         with self.lock:
-            return [{k: v for k, v in job.items() if k != "path"} for job in self.items]
+            # a finished job drops off the list after a while, a failed one stays until dismissed
+            cutoff = time.time() - DONE_KEEP_S
+            kept = [j for j in self.items if not (j["status"] == "done" and j.get("finished", time.time()) < cutoff)]
+            if len(kept) != len(self.items):
+                self.items = kept
+                self._save()
+            return [{**{k: v for k, v in job.items() if k not in ("path", "stem", "finished")},
+                     "canRetry": self._can_retry(job)} for job in self.items]
 
     def dismiss(self, job_id):
         with self.lock:
             self.items = [j for j in self.items if not (j["job_id"] == job_id and j["status"] in ("done", "failed"))]
+            self._save()
+
+    def retry(self, job_id):
+        """queue a failed job's work again, under the same id."""
+        with self.lock:
+            job = next((j for j in self.items if j["job_id"] == job_id), None)
+            if not job:
+                raise KeyError(job_id)
+            if not self._can_retry(job):
+                raise ValueError("this job can't be retried, its recording or meeting is gone")
+            if job.get("plaud_id") and not (job.get("path") and Path(job["path"]).exists()):
+                job["path"] = None
+            job.update(status="queued", step="waiting", progress=0.0, error=None, detail=None)
+            job.pop("finished", None)
+            self._save()
+        self.queue.put(job)
+        return job
+
+    def remove(self, job_id):
+        """drop a failed job, and put what it left in the library in the trash: its recording
+        in data/, a half-made outputs folder, a half-downloaded plaud file. nothing a meeting
+        still uses is touched."""
+        with self.lock:
+            job = next((j for j in self.items if j["job_id"] == job_id), None)
+            if not job:
+                raise KeyError(job_id)
+            if job["status"] in ("queued", "processing"):
+                raise ValueError("this job is still running")
+        if job["kind"] == "transcribe":
+            path = Path(job["path"]) if job.get("path") else None
+            stem = path.stem if path else job.get("stem")
+            if path and path.is_file() and path.resolve().is_relative_to(DATA_DIR.resolve()) \
+                    and not _recording_in_use(path):
+                _trash(path)
+            out_dir = pipeline.OUTPUT_DIR / stem if stem and not job.get("meeting_id") else None
+            if out_dir and out_dir.is_dir() and not (out_dir / "run.json").exists():
+                _trash(out_dir)
+            if job.get("stem"):
+                for partial in DATA_DIR.glob(f"{glob.escape(job['stem'])}.*.partial"):
+                    _trash(partial)
+        with self.lock:
+            self.items = [j for j in self.items if j["job_id"] != job_id]
+            self._save()
 
     def _update(self, job, **fields):
         with self.lock:
             job.update(fields)
+            if fields.get("status") in ("done", "failed"):
+                job["finished"] = time.time()
+            # progress changes often and isn't worth a write, the rest is
+            if fields.keys() & {"status", "path", "stem", "meeting_id", "source_type"}:
+                self._save()
+
+    def _release(self):
+        """let go of the models once there's nothing left to do, so their memory goes back
+        to the mac. the next job loads them again."""
+        for module in (asr, notes, embed):
+            release = getattr(module, "release", None)
+            if release:
+                try:
+                    release()
+                except Exception:
+                    traceback.print_exc()
 
     def _work(self):
         while True:
             job = self.queue.get()
+            with self.lock:
+                live = any(j is job for j in self.items) and job["status"] == "queued"
+            if not live:
+                # removed or dismissed while it waited
+                continue
             self._update(job, status="processing", step="starting")
             # the log says what ran, for working out what went wrong
             label = f"{job['kind'] or 'transcription'} job {job['job_id']} ({job.get('file')})"
@@ -188,6 +387,8 @@ class Jobs:
                 print(f"failed {label}: {err}")
                 traceback.print_exc()
                 self._update(job, status="failed", step="failed", error=str(err) or type(err).__name__)
+            if self.queue.empty():
+                self._release()
 
     def _transcribe(self, job):
         def progress(message):
@@ -204,6 +405,8 @@ class Jobs:
             DATA_DIR.mkdir(exist_ok=True)
             # plaud's audio is mp3
             stem = _unique_path(DATA_DIR, f"{job['file']}.mp3").stem
+            # kept, so removing the job can find a half-downloaded file
+            self._update(job, stem=stem)
             def downloaded(done, total):
                 mb = f"{done / 1e6:.0f} of {total / 1e6:.0f} MB" if total else f"{done / 1e6:.0f} MB"
                 # the download is the first sliver of the bar, before analysis starts
@@ -211,6 +414,7 @@ class Jobs:
 
             self._update(job, path=str(plaud.download_audio(job["plaud_id"], DATA_DIR, stem, downloaded)))
         source_type = job["source_type"]
+        info = None
         if source_type == "auto":
             info = audio.analyze(job["path"])
             source_type = "zoom" if audio.is_split(info) else "plaud" if info["channels"] == 1 else "other"
@@ -219,12 +423,23 @@ class Jobs:
             job["path"], source_type=source_type, progress=progress,
             mic_channel=CHANNELS[settings.mic_channel()],
             owner=settings.owner(),
-            out_dir=pipeline.OUTPUT_DIR / job["meeting_id"] if job.get("meeting_id") else None)
+            out_dir=pipeline.OUTPUT_DIR / job["meeting_id"] if job.get("meeting_id") else None,
+            # the analysis above is used again rather than redone
+            **({"info": info} if info is not None else {}))
         if job.get("plaud_id"):
             library.save_plaud_import(job["plaud_id"], out_dir.name)
         self._update(job, status="done", step="needs review" if review else "done",
                      progress=1.0, meeting_id=out_dir.name)
-        self.auto_note(out_dir.name)
+        try:
+            self.auto_note(out_dir.name)
+        except Exception:
+            # the transcript is done either way, the note can be written by hand
+            traceback.print_exc()
+
+    def busy(self, meeting_id, kind=None):
+        """whether a job for this meeting is queued or running, of one kind or any."""
+        return any(j.get("meeting_id") == meeting_id and j["status"] in ("queued", "processing")
+                   and (kind is None or j.get("kind") == kind) for j in self.snapshot())
 
     def auto_note(self, meeting_id):
         """summarize a meeting once every speaker is named, unless it has a note or one is queued.
@@ -235,13 +450,13 @@ class Jobs:
         row = library.meetings().query("meeting_id == @meeting_id")
         if not len(row) or row["status"].iloc[0] != "done":
             return None
-        if any(j.get("kind") == "note" and j["meeting_id"] == meeting_id and j["status"] in ("queued", "processing")
-               for j in self.snapshot()):
-            return None
         # nothing was said, as when the mic was silent
         if not len(pipeline.load_run(out_dir)[1]):
             return None
-        return self.add_note(meeting_id, notes.default_backend(), None)
+        with self.note_lock:
+            if self.busy(meeting_id, "note"):
+                return None
+            return self.add_note(meeting_id, notes.default_backend(), None)
 
     def _note(self, job):
         def progress(message):
@@ -256,6 +471,40 @@ class Jobs:
         pipeline.write_note(pipeline.meeting_dir(job["meeting_id"]), backend=job["backend"],
                             project=job["project"], progress=progress, template=job.get("template"))
         self._update(job, status="done", step="done", progress=1.0)
+
+
+def _claude_error(err):
+    """a plain message for a failed call to the anthropic api, or None when err is something else."""
+    try:
+        import anthropic
+    except ImportError:
+        return None
+    if isinstance(err, anthropic.AuthenticationError):
+        return "Claude didn't accept the API key, check it in Settings"
+    if isinstance(err, anthropic.RateLimitError):
+        return "Claude's rate limit was reached, try again in a minute"
+    if isinstance(err, anthropic.APIConnectionError):
+        return "couldn't reach Claude, check the internet connection"
+    if isinstance(err, anthropic.APIStatusError):
+        return f"Claude returned an error ({err.status_code}): {getattr(err, 'message', None) or err}"
+    if isinstance(err, anthropic.APIError):
+        return f"Claude returned an error: {getattr(err, 'message', None) or err}"
+    return None
+
+
+def _recording_in_use(path):
+    """whether a meeting was made from this recording, by its name in the library or its
+    run.json."""
+    if library.find_meeting_by_source(path.name):
+        return True
+    target = path.resolve()
+    for run in pipeline.OUTPUT_DIR.glob("*/run.json"):
+        try:
+            if pipeline.source_path(json.loads(run.read_text())).resolve() == target:
+                return True
+        except (OSError, ValueError, KeyError):
+            continue
+    return False
 
 
 class RecordingsRequest(BaseModel):
@@ -380,9 +629,16 @@ FORWARD_PAGE = """<!doctype html>
 <script>
   const [, page, id, tab, at] = location.hash.split("/");
   if (["transcript", "review", "imported"].includes(page) && id) {
-    const link = "wemmick://meeting?id=" + encodeURIComponent(decodeURIComponent(id))
-      + (tab === "at" && at ? "&at=" + at : "");
-    document.getElementById("message").innerHTML = 'Opening the meeting in Wemmick. <a href="' + link + '">Open it</a> if nothing happens.';
+    let name = id;
+    try { name = decodeURIComponent(id); } catch (e) {}
+    // only a number of seconds goes into the link
+    const link = "wemmick://meeting?id=" + encodeURIComponent(name)
+      + (tab === "at" && /^[0-9]+([.][0-9]+)?$/.test(at || "") ? "&at=" + at : "");
+    const message = document.getElementById("message"), a = document.createElement("a");
+    a.href = link;
+    a.textContent = "Open it";
+    message.textContent = "Opening the meeting in Wemmick. ";
+    message.append(a, " if nothing happens.");
     location.replace(link);
   }
 </script>
@@ -397,19 +653,31 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 def guard(app):
     """a web page open in the browser can send requests to 127.0.0.1 too. the mac app gives
     the server a secret token when it starts it, and every request but the page that forwards
-    old links has to carry it, in a header a page on another site can't add. run by hand,
-    without WEMMICK_TOKEN, only the host is checked."""
-    token = os.environ.get("WEMMICK_TOKEN", "")
+    old links has to carry it, in a header a page on another site can't add. app.py makes one
+    when it's run by hand. the token is taken out of the environment once read, so commands
+    the server runs never see it."""
+    token = os.environ.pop("WEMMICK_TOKEN", "")
+    if not token:
+        raise RuntimeError("WEMMICK_TOKEN is not set, run the server with app.py")
 
     @app.middleware("http")
     async def check(request: Request, call_next):
         host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]")
         if host not in LOCAL_HOSTS:
             return JSONResponse({"detail": "unknown host"}, status_code=403)
+        # the app never sends an origin, a web page always does
+        if "origin" in request.headers:
+            return JSONResponse({"detail": "requests from web pages are not allowed"}, status_code=403)
         forwarding = request.method == "GET" and request.url.path == "/"
         sent = request.headers.get("x-wemmick-token", "")
-        if token and not forwarding and not hmac.compare_digest(sent.encode(), token.encode()):
+        if not forwarding and not hmac.compare_digest(sent.encode(), token.encode()):
             return JSONResponse({"detail": "missing or wrong token"}, status_code=401)
+        # bodies are json, but for uploads, which are multipart forms
+        kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        has_body = int(request.headers.get("content-length") or 0) > 0 or "transfer-encoding" in request.headers
+        wanted = "multipart/form-data" if request.url.path == "/api/upload" else "application/json"
+        if (kind or has_body) and kind != wanted:
+            return JSONResponse({"detail": f"send {wanted}"}, status_code=415)
         return await call_next(request)
 
 
@@ -418,21 +686,22 @@ def create_app():
     app = FastAPI(title="Wemmick", docs_url=None, redoc_url=None)
     guard(app)
     keychain.load()
-    jobs = Jobs()
     pipeline.register_existing()
     # wavs rebuilt to replay an archived meeting are not kept between launches. a meeting with
     # no run.json yet is still being processed, by scripts/import_plaud.py say, and needs its wavs
     for meeting_id in library.meetings().query("archived.notna()")["meeting_id"] if len(library.meetings()) else []:
         if (pipeline.OUTPUT_DIR / meeting_id / "run.json").exists():
             pipeline.drop_audio(pipeline.OUTPUT_DIR / meeting_id)
+    # after the cleanup above, since work left from the last run starts at once
+    jobs = Jobs()
 
     @app.get("/api/state")
     def state():
         meetings = _records(library.meetings())
         for m in meetings:
             m["note"] = (pipeline.OUTPUT_DIR / m["meeting_id"] / "note.json").exists()
-        return {"jobs": jobs.snapshot(), "meetings": meetings,
-                "owner": settings.owner()}
+        # the rows are plain json already, so fastapi's encoder, slow on a long list, is skipped
+        return JSONResponse({"jobs": jobs.snapshot(), "meetings": meetings, "owner": settings.owner()})
 
     def vocabulary_state():
         rows = vocab.entries()
@@ -533,7 +802,8 @@ def create_app():
         import platform
 
         def sysctl(key):
-            return subprocess.run(["sysctl", "-n", key], capture_output=True, text=True).stdout.strip()
+            return subprocess.run(["/usr/sbin/sysctl", "-n", key], capture_output=True, text=True,
+                                  env=_plain_env()).stdout.strip()
 
         saved = settings.load()
         memory = int(sysctl("hw.memsize") or 0) / 2 ** 30
@@ -563,8 +833,7 @@ def create_app():
 
     @app.post("/api/models/download")
     def download_models():
-        if not hf.model_ready() and not hf.token():
-            raise HTTPException(400, "add a Hugging Face token first, for the speaker detection model")
+        # models that need no token download without one, the speaker model waits for it
         hf.download()
         return hf.models_state()
 
@@ -637,21 +906,35 @@ def create_app():
     # questions about past meetings. answers take a while, so a question runs in its own
     # thread and the page polls it. conversations are saved in the library after each answer
     asks = {}
+    asks_lock = threading.Lock()
+
+    def update_ask(ask_id, **fields):
+        with asks_lock:
+            asks[ask_id].update(fields)
+            if fields.get("status") in ("done", "failed"):
+                asks[ask_id]["finished"] = time.time()
 
     def meeting_link(meeting_id, seconds=-1):
         """a wemmick:// link the mac app opens the meeting from, at a moment of its transcript
         when given. None for a meeting with neither a transcript nor an imported note."""
+        try:
+            _safe_id(meeting_id)
+        except HTTPException:
+            return None
         if not (pipeline.OUTPUT_DIR / meeting_id / "segments.json").exists() and not library.meeting_sent_path(meeting_id):
             return None
         return f"wemmick://meeting?id={quote(meeting_id, safe='')}" + (f"&at={seconds}" if seconds >= 0 else "")
 
     def run_ask(ask_id, conversation_id, question):
-        job = asks[ask_id]
+        def step(text):
+            with asks_lock:
+                asks[ask_id]["steps"].append(text)
+
         try:
             saved = library.conversation(conversation_id) or {"turns": [], "messages": [], "title": None}
             text, history, touched = ask.answer(
                 saved["messages"], question, settings.owner(),
-                datetime.now().date().isoformat(), progress=lambda step: job["steps"].append(step))
+                datetime.now().date().isoformat(), progress=step)
             mentioned = re.findall(r"\(meeting:([^)@]+)", text)
             links = {m: meeting_link(m) for m in dict.fromkeys([*touched, *mentioned])}
             links = {m: l for m, l in links.items() if l}
@@ -663,11 +946,11 @@ def create_app():
                 except Exception:
                     # a conversation without a name still works, it shows its first question
                     traceback.print_exc()
-            job.update(status="done", answer=text, links=links,
+            update_ask(ask_id, status="done", answer=text, links=links,
                        title=(library.conversation(conversation_id) or {}).get("title"))
         except Exception as err:
             traceback.print_exc()
-            job.update(status="failed", error=str(err) or type(err).__name__)
+            update_ask(ask_id, status="failed", error=_claude_error(err) or str(err) or type(err).__name__)
 
     @app.post("/api/ask")
     def start_ask(request: AskRequest):
@@ -675,7 +958,12 @@ def create_app():
             raise HTTPException(400, "ask a question")
         conversation_id = request.conversation_id or uuid.uuid4().hex[:8]
         ask_id = uuid.uuid4().hex[:8]
-        asks[ask_id] = {"status": "working", "steps": [], "conversation_id": conversation_id}
+        with asks_lock:
+            # answers already collected aren't needed any more
+            cutoff = time.time() - ASK_KEEP_S
+            for old in [k for k, v in asks.items() if v.get("finished", time.time()) < cutoff]:
+                del asks[old]
+            asks[ask_id] = {"status": "working", "steps": [], "conversation_id": conversation_id}
         threading.Thread(target=run_ask, args=(ask_id, conversation_id, request.question.strip()), daemon=True).start()
         return {"ask_id": ask_id, "conversation_id": conversation_id}
 
@@ -738,6 +1026,7 @@ def create_app():
 
     @app.post("/api/meetings/{meeting_id}/todos")
     def meeting_todos(meeting_id: str):
+        _safe_id(meeting_id)
         row = library.meetings().query("meeting_id == @meeting_id")
         if not len(row):
             raise HTTPException(404, f"no meeting named {meeting_id}")
@@ -751,6 +1040,10 @@ def create_app():
                                       [t["title"] for t in library.meeting_things_todos(meeting_id)])
         except RuntimeError as err:
             raise HTTPException(502, str(err))
+        except Exception as err:
+            if not _claude_error(err):
+                raise
+            raise HTTPException(502, _claude_error(err))
         file_projects(found, app["projects"], {meeting_id: meeting})
         library.mark_todos_checked(meeting_id)
         return {**app, "todos": found, "meetings": {meeting_id: {"title": meeting["title"], "date": meeting["date"]}}}
@@ -771,6 +1064,10 @@ def create_app():
                                       settings.owner(), datetime.now().date().isoformat())
         except RuntimeError as err:
             raise HTTPException(502, str(err))
+        except Exception as err:
+            if not _claude_error(err):
+                raise
+            raise HTTPException(502, _claude_error(err))
         file_projects(found, app["projects"], meetings)
         return {**app, "todos": found,
                 "meetings": {m: {"title": v["title"], "date": v["date"]} for m, v in meetings.items()}}
@@ -784,49 +1081,75 @@ def create_app():
             raise HTTPException(400, str(err))
         dated = re.compile(r"^\d{4}-\d{2}-\d{2}$")
         rows = library.meetings().set_index("meeting_id")
-        added = []
-        for todo in request.todos:
-            if not todo.title.strip():
+        # a to-do already sent from the same meeting isn't sent twice. the titles sent so far,
+        # lowercased, by meeting
+        sent_titles = {}
+        added, failed, error, skipped = [], [], None, 0
+        for index, todo in enumerate(request.todos):
+            title = todo.title.strip()
+            if not title:
                 continue
+            if error:
+                # after the app fails once, the rest are left for another try
+                failed.append(index)
+                continue
+            meeting_id = todo.meeting_id if todo.meeting_id in rows.index else None
+            if meeting_id:
+                if meeting_id not in sent_titles:
+                    sent_titles[meeting_id] = {t["title"].strip().lower() for t in library.meeting_things_todos(meeting_id)}
+                if title.lower() in sent_titles[meeting_id]:
+                    skipped += 1
+                    continue
             when = todo.when if todo.when in ("", "today", "tomorrow") or dated.match(todo.when) else ""
             deadline = todo.deadline if dated.match(todo.deadline or "") else ""
             # the note says where the to-do came from, with links to the meeting
             notes = [todo.notes.strip()]
-            if todo.meeting_id in rows.index:
-                title, date = rows.at[todo.meeting_id, "title"] or todo.meeting_id, rows.at[todo.meeting_id, "date"]
+            if meeting_id:
+                meeting_title, date = rows.at[meeting_id, "title"] or meeting_id, rows.at[meeting_id, "date"]
                 at = f" at {ask._clock(todo.seconds)}" if todo.seconds >= 0 else ""
-                notes.append(f"From {title}, {date}{at}.")
-                sent = library.meeting_sent_path(todo.meeting_id)
+                notes.append(f"From {meeting_title}, {date}{at}.")
+                sent = library.meeting_sent_path(meeting_id)
                 if sent:
                     notes.append(f"obsidian://open?path={quote(sent, safe='')}")
-                link = meeting_link(todo.meeting_id, todo.seconds)
+                link = meeting_link(meeting_id, todo.seconds)
                 if link:
                     notes.append(link)
             try:
-                added.append({"title": todo.title.strip(), "app": key, "id": app.add_todo(
-                    todo.title.strip(), "\n\n".join(n for n in notes if n), todo.project_id, when, deadline)})
-                library.record_things_todo(added[-1]["id"], todo.meeting_id if todo.meeting_id in rows.index else None,
-                                           added[-1]["title"], "note" if request.note_meeting_id else "ask", key)
-            except RuntimeError as err:
-                failed = f"added {len(added)}, then {todos.name(key)} said: {err}"
-                break
-        else:
-            failed = None
+                todo_id = app.add_todo(title, "\n\n".join(n for n in notes if n), todo.project_id, when, deadline)
+            except Exception as err:
+                # a timeout or a refusal from the app, as much as its own errors
+                traceback.print_exc()
+                error = f"added {len(added)}, then {todos.name(key)} said: {str(err) or type(err).__name__}"
+                failed.append(index)
+                continue
+            added.append({"title": title, "app": key, "id": todo_id})
+            if meeting_id:
+                sent_titles[meeting_id].add(title.lower())
+            try:
+                library.record_things_todo(todo_id, meeting_id, title, "note" if request.note_meeting_id else "ask", key)
+            except Exception:
+                # it's in the app either way
+                traceback.print_exc()
+        if failed and not added:
+            raise HTTPException(502, error)
         vault = None
         if request.note_meeting_id and added:
             # the note's action items become links to these to-dos, after any sent before
             out_dir = _meeting_dir(request.note_meeting_id)
             earlier = json.loads((out_dir / "note.json").read_text()).get("things_items") or []
             vault = pipeline.set_action_items(out_dir, earlier + added)
+        result = {"added": len(added), "skipped": skipped, "vault": vault}
         if failed:
-            raise HTTPException(502, failed)
-        return {"added": len(added), "vault": vault}
+            # the ones in failed are the request's indices that weren't added
+            result.update(failed=failed, error=error)
+        return result
 
     @app.get("/api/ask/{ask_id}")
     def ask_status(ask_id: str):
-        if ask_id not in asks:
-            raise HTTPException(404, "no such question")
-        return asks[ask_id]
+        with asks_lock:
+            if ask_id not in asks:
+                raise HTTPException(404, "no such question")
+            return {k: list(v) if isinstance(v, list) else v for k, v in asks[ask_id].items() if k != "finished"}
 
     @app.get("/api/vocabulary")
     def vocabulary():
@@ -898,9 +1221,12 @@ def create_app():
         imported = library.plaud_imports()
         hidden = library.plaud_hidden()
         meetings = library.meetings()
-        # recordings brought in before imports were tracked are known by name
-        known = set(meetings["meeting_id"]) | {Path(f).stem for col in ("source_file", "original_file")
-                                                for f in meetings[col].dropna()} if len(meetings) else set()
+        # recordings brought in before imports were tracked are known by name. a meeting with
+        # its plaud recording on record isn't, so another recording with the same name and day
+        # still shows as new
+        untracked = meetings[~meetings["meeting_id"].isin(set(imported.values()))] if len(meetings) else meetings
+        known = set(untracked["meeting_id"]) | {Path(f).stem for col in ("source_file", "original_file")
+                                                 for f in untracked[col].dropna()} if len(untracked) else set()
         queued = {j.get("plaud_id"): j for j in jobs.snapshot() if j.get("plaud_id") and j["status"] != "failed"}
         for r in recordings:
             r["file"] = _plaud_file(r)
@@ -931,45 +1257,116 @@ def create_app():
         return {"queued": queued}
 
     @app.post("/api/upload")
-    async def upload(files: list[UploadFile] = File(...), source_type: str = Form("auto"),
-                     rerun: bool = Form(False)):
+    def upload(files: list[UploadFile] = File(...), source_type: str = Form("auto"),
+               rerun: bool = Form(False), date: list[str] = Form([])):
+        # a plain def, so fastapi runs it on a worker thread and copying a big file doesn't
+        # hold up other requests
         if source_type not in ("auto", "plaud", "zoom", "other"):
             raise HTTPException(400, f"unknown source {source_type}")
+        # the day the app says each file was made, one per file in order, for a name with no
+        # date in it
+        days = []
+        for day in date:
+            try:
+                days.append(datetime.strptime(day, "%Y-%m-%d").date().isoformat() if day else None)
+            except ValueError:
+                raise HTTPException(400, f"the date {day} isn't YYYY-MM-DD")
         DATA_DIR.mkdir(exist_ok=True)
         queued, skipped = [], []
-        for upload_file in files:
+        for index, upload_file in enumerate(files):
+            fallback = days[index] if index < len(days) else None
             name = Path(upload_file.filename or "").name
             if Path(name).suffix.lower() not in AUDIO_TYPES:
                 skipped.append({"file": name, "reason": "not an m4a, mp3, or wav file"})
                 continue
-            body = await upload_file.read()
-            dated = _dated_name(name)
-            # sent meetings have their folder and recording renamed after the note, so look
-            # the file up by the name it arrived with too
-            meeting_id = library.find_meeting_by_source(dated) or Path(dated).stem
-            already = (pipeline.OUTPUT_DIR / meeting_id / "run.json").exists()
-            if already and not rerun:
-                # re-running would replace the confirmed names, so only do it when asked
-                skipped.append({"file": name, "reason": "already processed", "meeting_id": meeting_id})
-                continue
-            path = DATA_DIR / dated
-            if already:
-                # reuse the copy already in data/, under whatever name it has now
-                kept = pipeline.source_path(json.loads((pipeline.OUTPUT_DIR / meeting_id / "run.json").read_text()))
-                if kept.exists() and kept.stat().st_size == len(body):
+            # streamed to disk rather than read into memory, recordings can be large
+            incoming = DATA_DIR / f".upload-{uuid.uuid4().hex[:8]}.part"
+            try:
+                with incoming.open("wb") as f:
+                    shutil.copyfileobj(upload_file.file, f, 1 << 20)
+                size = incoming.stat().st_size
+                dated = _dated_name(name, fallback)
+                # sent meetings have their folder and recording renamed after the note, so look
+                # the file up by the name it arrived with too
+                meeting_id = library.find_meeting_by_source(dated) or Path(dated).stem
+                already = (pipeline.OUTPUT_DIR / meeting_id / "run.json").exists()
+                kept = None
+                if already:
+                    kept = pipeline.source_path(json.loads((pipeline.OUTPUT_DIR / meeting_id / "run.json").read_text()))
+                    # the same name but a different size is another recording, as with two calls
+                    # on one day named the same. one whose recording was dropped can't be told
+                    # apart, so it's taken to be the same
+                    if kept.exists() and kept.stat().st_size != size:
+                        already, kept = False, None
+                        dated = _free_name(dated)
+                if already and not rerun:
+                    # re-running would replace the confirmed names, so only do it when asked
+                    skipped.append({"file": name, "reason": "already processed", "meeting_id": meeting_id})
+                    continue
+                if already and kept and kept.exists():
+                    # reuse the copy already in data/, under whatever name it has now
                     path = kept
-            if path.exists() and path.stat().st_size != len(body):
-                # a different recording with the same name, keep both
-                path = _unique_path(DATA_DIR, path.name)
-            if not path.exists():
-                path.write_bytes(body)
-            queued.append(jobs.add(path, source_type, meeting_id if already else None)["job_id"])
+                else:
+                    path = DATA_DIR / dated
+                    if path.exists() and path.stat().st_size != size:
+                        # a different recording with the same name, keep both
+                        path = DATA_DIR / _free_name(dated)
+                    if not path.exists():
+                        os.replace(incoming, path)
+                queued.append(jobs.add(path, source_type, meeting_id if already else None)["job_id"])
+            finally:
+                incoming.unlink(missing_ok=True)
         return {"queued": queued, "skipped": skipped}
 
     @app.post("/api/jobs/{job_id}/dismiss")
     def dismiss(job_id: str):
         jobs.dismiss(job_id)
         return {"ok": True}
+
+    @app.post("/api/jobs/{job_id}/retry")
+    def retry_job(job_id: str):
+        try:
+            job = jobs.retry(job_id)
+        except KeyError:
+            raise HTTPException(404, "no such job")
+        except ValueError as err:
+            raise HTTPException(409, str(err))
+        return {"ok": True, "job_id": job["job_id"]}
+
+    @app.post("/api/jobs/{job_id}/remove")
+    def remove_job(job_id: str):
+        try:
+            jobs.remove(job_id)
+        except KeyError:
+            raise HTTPException(404, "no such job")
+        except ValueError as err:
+            raise HTTPException(409, str(err))
+        except (RuntimeError, OSError) as err:
+            raise HTTPException(500, str(err))
+        return {"ok": True}
+
+    # each speaker's clips and suggested names. pipeline reads the meeting's files again for
+    # every speaker, so the answer is kept until one of those files or the library changes
+    review_cache = {}
+    review_lock = threading.Lock()
+
+    def review_parts(out_dir, speakers):
+        def stamp(path):
+            return path.stat().st_mtime_ns if path.exists() else 0
+
+        key = tuple(stamp(out_dir / f) for f in ("run.json", "segments.json", "words.csv",
+                                                 "speaker_embeddings.npz", pipeline.NOTE_NAMES))
+        key += (stamp(library.DB_PATH),)
+        with review_lock:
+            cached = review_cache.get(out_dir)
+        if cached and cached[0] == key and set(speakers) <= set(cached[1]):
+            return cached[1]
+        parts = {spk: (pipeline.clips(out_dir, spk), pipeline.suggestions(out_dir, spk)) for spk in speakers}
+        with review_lock:
+            if len(review_cache) > 20:
+                review_cache.clear()
+            review_cache[out_dir] = (key, parts)
+        return parts
 
     @app.get("/api/meetings/{meeting_id}")
     def meeting(meeting_id: str):
@@ -980,11 +1377,11 @@ def create_app():
         row = library.meetings().query("meeting_id == @meeting_id")
         info = _records(row)[0] if len(row) else {}
         result = []
+        review = review_parts(out_dir, speakers["speaker"])
         for spk in _records(speakers):
             spk["label"] = labels.get(spk["speaker"], spk["speaker"])
             spk["resolved"] = spk["status"] in pipeline.RESOLVED
-            spk["clips"] = pipeline.clips(out_dir, spk["speaker"])
-            spk["suggestions"] = pipeline.suggestions(out_dir, spk["speaker"])
+            spk["clips"], spk["suggestions"] = review[spk["speaker"]]
             result.append(spk)
         result.sort(key=lambda s: s.get("first_start") or 0)
         return {"meeting_id": meeting_id, "title": info.get("title"), "date": info.get("date"),
@@ -1068,7 +1465,8 @@ def create_app():
 
     @app.post("/api/meetings/{meeting_id}/reveal")
     def reveal(meeting_id: str):
-        subprocess.run(["open", "-R", str(_meeting_dir(meeting_id) / "transcript.md")], check=False)
+        subprocess.run(["/usr/bin/open", "-R", str(_meeting_dir(meeting_id) / "transcript.md")], check=False,
+                       env=_plain_env())
         return {"ok": True}
 
     @app.get("/api/meetings/{meeting_id}/note")
@@ -1126,12 +1524,18 @@ def create_app():
         pipeline.discard_note_edits(_meeting_dir(meeting_id))
         return note(meeting_id)
 
+    def refuse_if_busy(meeting_id):
+        """sending or finishing renames the meeting's folder, which a job still at work on it
+        would lose track of."""
+        if jobs.busy(meeting_id, "note"):
+            raise HTTPException(400, "the note is still being written")
+        if jobs.busy(meeting_id, "transcribe"):
+            raise HTTPException(409, "This meeting is being transcribed again. Send it once that's finished")
+
     @app.post("/api/meetings/{meeting_id}/note/send")
     def send_note(meeting_id: str, request: SendRequest):
         out_dir = _meeting_dir(meeting_id)
-        if any(j.get("kind") == "note" and j["meeting_id"] == meeting_id and j["status"] in ("queued", "processing")
-               for j in jobs.snapshot()):
-            raise HTTPException(400, "the note is still being written")
+        refuse_if_busy(meeting_id)
         try:
             path, out_dir = pipeline.send_note(out_dir, replace=request.replace)
         except FileExistsError as err:
@@ -1146,9 +1550,7 @@ def create_app():
     @app.post("/api/meetings/{meeting_id}/note/finish")
     def finish_note(meeting_id: str):
         out_dir = _meeting_dir(meeting_id)
-        if any(j.get("kind") == "note" and j["meeting_id"] == meeting_id and j["status"] in ("queued", "processing")
-               for j in jobs.snapshot()):
-            raise HTTPException(400, "the note is still being written")
+        refuse_if_busy(meeting_id)
         try:
             out_dir = pipeline.finish_meeting(out_dir)
         except ValueError as err:
@@ -1163,6 +1565,7 @@ def create_app():
     @app.get("/api/meetings/{meeting_id}/imported")
     def imported(meeting_id: str):
         # a meeting imported from obsidian has its note only in the vault, so it is read from there
+        _safe_id(meeting_id)
         row = library.meetings().query("meeting_id == @meeting_id and sent_path.notna()")
         if not len(row):
             raise HTTPException(404, f"no imported meeting named {meeting_id}")
@@ -1176,28 +1579,36 @@ def create_app():
 
     @app.post("/api/meetings/{meeting_id}/open-obsidian")
     def open_obsidian(meeting_id: str):
+        _safe_id(meeting_id)
         path = library.meeting_sent_path(meeting_id)
         if not path or not Path(path).exists():
             raise HTTPException(404, "the note is not in the vault yet, send it first")
         # obsidian finds the vault from the file's path
-        subprocess.run(["open", f"obsidian://open?path={quote(path, safe='')}"], check=False)
+        subprocess.run(["/usr/bin/open", f"obsidian://open?path={quote(path, safe='')}"], check=False,
+                       env=_plain_env())
         return {"ok": True}
 
     @app.post("/api/meetings/{meeting_id}/delete")
     def delete_meeting(meeting_id: str):
         """the meeting's folder and recording go to the trash, and the library forgets it. a
         note already sent to obsidian stays there."""
-        out_dir = _meeting_dir(meeting_id)
-        with jobs.lock:
-            busy = any(j.get("meeting_id") == meeting_id and j["status"] in ("queued", "processing") for j in jobs.items)
-        if busy:
+        out_dir = _safe_id(meeting_id)
+        # a meeting whose folder is already gone can still be taken out of the library
+        if not out_dir.is_dir() and not len(library.meetings().query("meeting_id == @meeting_id")):
+            raise HTTPException(404, f"no meeting named {meeting_id}")
+        if jobs.busy(meeting_id):
             raise HTTPException(409, "This meeting is still being worked on. Delete it once that's finished")
         run = out_dir / "run.json"
         source = pipeline.source_path(json.loads(run.read_text())) if run.exists() else None
-        _trash(out_dir)
-        # only a recording in the library's own data folder, never a file somewhere else
-        if source and source.exists() and source.resolve().is_relative_to(paths.DATA_DIR.resolve()):
-            _trash(source)
+        try:
+            # the recording first, so a folder that can't be moved doesn't leave it behind
+            # unlisted. only a recording in the library's own data folder, never a file elsewhere
+            if source and source.exists() and source.resolve().is_relative_to(paths.DATA_DIR.resolve()):
+                _trash(source)
+            if out_dir.is_dir():
+                _trash(out_dir)
+        except (RuntimeError, OSError) as err:
+            raise HTTPException(500, str(err))
         library.delete_meeting(meeting_id)
         return {"ok": True}
 
@@ -1212,11 +1623,32 @@ def create_app():
                 recordings.append({"meeting_id": m["meeting_id"], "title": m.get("title"), "date": m.get("date"),
                                    "archived": m.get("archived"), "bytes": source.stat().st_size})
         recordings.sort(key=lambda r: r["bytes"], reverse=True)
-        models = {notes._models()["local_model"], hf.WHISPER_REPO, hf.DIARIZATION_REPO}
         return {"recordings": recordings, "recordings_bytes": sum(r["bytes"] for r in recordings),
-                "notes_bytes": _size(pipeline.OUTPUT_DIR),
-                "app_bytes": _size(paths.HOME / "env") + sum(hf._blob_bytes(repo) for repo in models),
+                "notes_bytes": _size(pipeline.OUTPUT_DIR), "app_bytes": app_bytes(),
                 "free_bytes": shutil.disk_usage(paths.HOME).free}
+
+    # walking python's env takes seconds, and it only changes when the app installs packages,
+    # which rewrites its marker. the models change when one downloads, so their size is kept
+    # by the time their cache folders last changed
+    sizes = {}
+
+    def app_bytes():
+        env = paths.HOME / "env"
+        marker = env / ".wemmick-lock"
+        key = marker.stat().st_mtime_ns if marker.exists() else None
+        if key is None or sizes.get("env_key") != key:
+            sizes.update(env=_size(env), env_key=key)
+        total = sizes["env"]
+        for repo in {notes._models()["local_model"], hf.WHISPER_REPO, hf.DIARIZATION_REPO}:
+            from huggingface_hub import constants
+
+            blobs = Path(constants.HF_HUB_CACHE) / f"models--{repo.replace('/', '--')}" / "blobs"
+            stamp = blobs.stat().st_mtime_ns if blobs.exists() else None
+            # a file still downloading grows without the folder changing
+            if stamp is None or hf._download["running"] or sizes.get(("key", repo)) != stamp:
+                sizes[("key", repo)], sizes[repo] = stamp, hf._blob_bytes(repo)
+            total += sizes[repo]
+        return total
 
     @app.post("/api/storage/drop-recordings")
     def drop_recordings(request: RecordingsRequest):
@@ -1229,13 +1661,22 @@ def create_app():
             if meeting_id in busy:
                 skipped.append(meeting_id)
                 continue
+            try:
+                out_dir = pipeline.meeting_dir(meeting_id)
+            except ValueError:
+                skipped.append(meeting_id)
+                continue
             source = _own_recording(meeting_id)
             if source:
-                freed += source.stat().st_size
-                _trash(source)
-            out_dir = pipeline.OUTPUT_DIR / meeting_id
-            if out_dir.is_dir():
-                freed += pipeline.drop_audio(out_dir)
+                size = source.stat().st_size
+                try:
+                    _trash(source)
+                except (RuntimeError, OSError) as err:
+                    print(f"couldn't drop the recording of {meeting_id}: {err}")
+                    skipped.append(meeting_id)
+                    continue
+                freed += size
+            freed += pipeline.drop_audio(out_dir)
         return {"freed": freed, "skipped": skipped}
 
     @app.post("/api/meetings/{meeting_id}/unarchive")

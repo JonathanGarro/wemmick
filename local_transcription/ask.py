@@ -117,12 +117,18 @@ def _filter(rows, person=None, project=None, title=None, since=None, until=None)
             and (not until or (r["date"] or "") <= until)]
 
 
-@functools.lru_cache(maxsize=512)
+def _meeting_folder(meeting_id):
+    """the meeting's folder in outputs/, whether or not it exists. an id that would reach
+    outside it, which claude could send, raises ValueError."""
+    return pipeline.check_meeting_id(meeting_id or "")
+
+
+@functools.lru_cache(maxsize=64)
 def _lines(meeting_id, stamp):
     """(seconds or None, speaker, text) for each transcript line. a recorded meeting reads
     its segments, an imported one the transcript in its note, which has no times. stamp is
     the source's modification time, so an edit reads afresh."""
-    out_dir = pipeline.OUTPUT_DIR / meeting_id
+    out_dir = _meeting_folder(meeting_id)
     if (out_dir / "segments.json").exists():
         segments = json.loads((out_dir / "segments.json").read_text())
         return tuple((s.get("start"), s.get("name") or s.get("speaker"), s.get("text", "")) for s in segments)
@@ -133,7 +139,7 @@ def _lines(meeting_id, stamp):
 
 
 def transcript_lines(meeting_id):
-    out_dir = pipeline.OUTPUT_DIR / meeting_id
+    out_dir = _meeting_folder(meeting_id)
     source = out_dir / "segments.json"
     if not source.exists():
         path = library.meeting_sent_path(meeting_id)
@@ -159,7 +165,10 @@ def find_meetings(person=None, project=None, title=None, since=None, until=None,
 
 
 def read_note(meeting_id):
-    out_dir = pipeline.OUTPUT_DIR / meeting_id
+    try:
+        out_dir = _meeting_folder(meeting_id)
+    except ValueError as err:
+        return str(err)
     path = library.meeting_sent_path(meeting_id)
     # the obsidian copy is the one edited by hand, the app's is the draft before sending
     source = Path(path) if path and Path(path).exists() else out_dir / "note.md"
@@ -170,7 +179,10 @@ def read_note(meeting_id):
 
 
 def read_transcript(meeting_id, start_minute=None, end_minute=None):
-    lines = transcript_lines(meeting_id)
+    try:
+        lines = transcript_lines(meeting_id)
+    except ValueError as err:
+        return str(err)
     if not lines:
         return f"{meeting_id} has no transcript"
     if start_minute is not None or end_minute is not None:
