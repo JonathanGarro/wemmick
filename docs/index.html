@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wemmick – Meeting notes, written on your Mac</title>
-  <meta name="description" content="Wemmick transcribes your meetings, recognizes who is speaking and writes the note, all on your Mac. Audio and voice profiles never leave it. Free and open source.">
+  <meta name="description" content="Wemmick transcribes your meetings, recognizes who is speaking and writes the note on your Mac. Recordings and voice profiles never leave it, and transcripts stay there unless you choose Claude. Free and open source.">
   <meta property="og:title" content="Wemmick">
   <meta property="og:description" content="Free meeting notes, written on your Mac.">
   <meta property="og:image" content="https://wemmick.app/icon.png">
@@ -35,9 +35,9 @@
     <img class="hero-icon" src="icon.png" alt="Wemmick app icon" width="128" height="128">
     <p class="beta-note"><span class="beta">Beta</span> Early days, so expect rough edges. <a href="https://github.com/JonathanGarro/wemmick/issues/new">Report anything that breaks</a>.</p>
     <h1>Every meeting,<br>written down.</h1>
-    <p class="lede">Wemmick transcribes your recordings, recognizes who&rsquo;s speaking and writes the note. All on your Mac.</p>
+    <p class="lede">Wemmick transcribes your recordings, recognizes who&rsquo;s speaking and writes the note, on your Mac. Recordings and voice profiles never leave it.</p>
     <div class="cta">
-      <a class="pill" href="https://github.com/JonathanGarro/wemmick/releases/latest/download/Wemmick.dmg">Download for Mac<span class="version">Version 0.1.16</span></a>
+      <a class="pill" href="https://github.com/JonathanGarro/wemmick/releases/latest/download/Wemmick.dmg">Download for Mac<span class="version">Version 1.0.0</span></a>
       <span class="fine">Free and open source · Apple silicon · macOS 26 or later · <a href="https://github.com/JonathanGarro/wemmick/releases">Release notes</a></span>
     </div>
   </section>
@@ -142,7 +142,7 @@
     <div class="copy">
       <p class="kicker">Ask</p>
       <h2>Ask your meetings anything.</h2>
-      <p>What did you and Sam agree to last time? Where does the roadmap stand? Wemmick searches your notes and transcripts and answers with links to the exact moments it used.</p>
+      <p>What did you and Sam agree to last time? Where does the roadmap stand? Wemmick searches your notes and transcripts and answers with links to the exact moments it used. Ask uses Claude, with your own API key.</p>
     </div>
     <div class="card chat">
       <p class="bubble me">What did Sam and I agree on last week?</p>
@@ -156,7 +156,7 @@
     <div class="copy">
       <p class="kicker">To-dos</p>
       <h2>Never lose a promise.</h2>
-      <p>Find my to-dos picks out what you were asked to do and what you offered, and leaves everyone else&rsquo;s tasks alone. Check them over, then add them to Things, Todoist or Reminders in one click.</p>
+      <p>Find my to-dos picks out what you were asked to do and what you offered, and leaves everyone else&rsquo;s tasks alone. Check them over, then add them to Things, Todoist or Reminders in one click. Finding them uses Claude, with your own API key.</p>
     </div>
     <div class="card todos-card">
       <p class="todo"><span class="box on"></span>Send Priya the week-one churn numbers<small>Q1 Roadmap · Friday</small></p>
@@ -172,7 +172,7 @@
       <svg viewBox="0 0 48 48" width="56" height="56"><rect x="9" y="21" width="30" height="22" rx="6" fill="currentColor"/><path d="M16 21v-6a8 8 0 0 1 16 0v6" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>
     </div>
     <h2>Your meetings stay yours.</h2>
-    <p class="lede">Transcription, speaker recognition and voice profiles all run on your Mac. Nothing goes to a server unless you ask for it.</p>
+    <p class="lede">Transcription, speaker recognition and voice profiles all run on your Mac. Recordings and voice profiles never leave it, and transcripts stay on it unless you choose Claude for notes, Ask or to-dos.</p>
     <div class="grid3">
       <div>
         <h3>On-device transcription</h3>
@@ -191,7 +191,7 @@
 
   <!-- speed -->
   <section class="stats reveal">
-    <div><b>2&ndash;3 min</b><span>to transcribe a 30 minute meeting</span></div>
+    <div><b>2&ndash;3 min</b><span>to transcribe a 30 minute meeting on an M3 Max</span></div>
     <div><b>2&ndash;8</b><span>speakers told apart in one recording</span></div>
     <div><b>0</b><span>minutes of audio sent off your Mac</span></div>
   </section>
@@ -214,16 +214,16 @@
     <h2>Free, for good.</h2>
     <p class="lede">Wemmick costs nothing to download or to use, and it stays that way.</p>
     <div class="tiles">
-      <div class="tile"><h3>No price</h3><p>No trial, no subscription, no limit on meetings or minutes, and no account to sign up for.</p></div>
+      <div class="tile"><h3>No price</h3><p>No trial, no subscription, no limit on meetings or minutes. No Wemmick account. Speaker detection needs a free Hugging Face account.</p></div>
       <div class="tile"><h3>Open source</h3><p>The code is on <a href="https://github.com/JonathanGarro/wemmick">GitHub</a> under the MIT license. Read it, change it, or build it yourself.</p></div>
-      <div class="tile"><h3>Nothing to sell</h3><p>No ads and no analytics. Your meetings aren&rsquo;t the product, since they never leave your Mac.</p></div>
-      <div class="tile"><h3>One optional cost</h3><p>If you choose Claude to write notes, you use your own Anthropic API key, usually a cent or two a meeting. The model on your Mac is free.</p></div>
+      <div class="tile"><h3>Nothing to sell</h3><p>No ads and no analytics. Your meetings aren&rsquo;t the product: recordings and voice profiles never leave your Mac, and transcripts stay on it unless you choose Claude for notes, Ask or to-dos.</p></div>
+      <div class="tile"><h3>One optional cost</h3><p>If you choose Claude to write notes, you use your own Anthropic API key, usually a few cents a meeting. The model on your Mac is free.</p></div>
     </div>
   </section>
 
   <section id="start" class="workflow reveal">
     <h2>Up and running in minutes.</h2>
-    <p class="lede">Wemmick needs a Mac with Apple silicon, macOS 26 or later, and about 16 GB of memory.</p>
+    <p class="lede">Wemmick needs a Mac with Apple silicon, macOS 26 or later, and about 16 GB of memory. The first run is a one-time download of about 3 GB, plus 2.3 GB for the notes model on your Mac (17 GB for the larger one, with 32 GB of memory).</p>
     <div class="tiles">
       <div class="tile"><h3>1. Download</h3><p>Open the disk image and drag Wemmick to Applications. It&rsquo;s signed and notarized by Apple.</p></div>
       <div class="tile"><h3>2. First launch</h3><p>Wemmick downloads the Python packages it transcribes with, about 1.5 GB, once.</p></div>
@@ -235,8 +235,8 @@
   <section class="closing reveal">
     <img src="icon.png" alt="" width="88" height="88">
     <h2>Named for a clerk who kept work at work.</h2>
-    <p class="lede">In <em>Great Expectations</em>, John Wemmick writes everything down at the office, then goes home to his little castle in Walworth, pulls up the drawbridge, and none of it follows him. Your meetings stay on your Mac the same way.</p>
-      <a class="pill" href="https://github.com/JonathanGarro/wemmick/releases/latest/download/Wemmick.dmg">Download for Mac<span class="version">Version 0.1.16</span></a>
+    <p class="lede">In <em>Great Expectations</em>, John Wemmick writes everything down at the office, then goes home to his little castle in Walworth, pulls up the drawbridge, and none of it follows him. Your recordings stay on your Mac the same way.</p>
+      <a class="pill" href="https://github.com/JonathanGarro/wemmick/releases/latest/download/Wemmick.dmg">Download for Mac<span class="version">Version 1.0.0</span></a>
   </section>
 
 </main>
