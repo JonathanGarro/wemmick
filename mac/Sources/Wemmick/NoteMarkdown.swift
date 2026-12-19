@@ -9,8 +9,12 @@ struct NoteMarkdown: View {
     // the body text size in points, the rest scales from it
     var size: CGFloat = 13
     // the transcript property opens the meeting's transcript tab, since its file is outside
-    // the vault and obsidian could not open it
-    var openTranscript: (() -> Void)?
+    // the vault and obsidian could not open it. a flag rather than a closure, so a redraw of
+    // the note's pane with the same text leaves this alone
+    var linksTranscript = false
+    // the text taken apart, again only when it changes rather than on every redraw
+    @State private var parsed: (properties: [Property], blocks: [Block]) = ([], [])
+    @State private var parsedText: String?
 
     private struct Property: Hashable {
         let key: String
@@ -28,24 +32,34 @@ struct NoteMarkdown: View {
         case code(String)
     }
 
+    // the margins come from the scroll view's content margins, set by the note's pane
     var body: some View {
-        let (properties, rest) = Self.split(text)
-        let blocks = Self.blocks(rest)
+        // until the cache catches up, such as on the first draw, parse here so nothing flashes blank
+        let (properties, blocks) = parsedText == text ? parsed : Self.parse(text)
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if !properties.isEmpty { propertiesBox(properties) }
                 ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
                     view(block)
                         .padding(.top, i == 0 ? 0 : Self.gap(blocks[i - 1], block))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .font(.system(size: size))
             .textSelection(.enabled)
-            .padding(24)
-            .frame(maxWidth: 780, alignment: .leading)
-            // the note sits in the middle of the pane
-            .frame(maxWidth: .infinity)
         }
+        .onChange(of: text, initial: true) { parse() }
+    }
+
+    private func parse() {
+        guard parsedText != text else { return }
+        parsed = Self.parse(text)
+        parsedText = text
+    }
+
+    private static func parse(_ text: String) -> (properties: [Property], blocks: [Block]) {
+        let (properties, rest) = split(text)
+        return (properties, blocks(rest))
     }
 
     // frontmatter
@@ -64,7 +78,7 @@ struct NoteMarkdown: View {
         .font(.system(size: size - 1))
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
         .padding(.bottom, 18)
     }
 
@@ -72,19 +86,21 @@ struct NoteMarkdown: View {
     private func values(_ p: Property) -> some View {
         if p.values.isEmpty {
             Text("Empty").foregroundStyle(.tertiary)
-        } else if p.key == "transcript", let openTranscript, p.values.count == 1, URL(string: p.values[0])?.scheme != nil {
+        } else if p.key == "transcript", linksTranscript, p.values.count == 1, URL(string: p.values[0])?.scheme != nil {
             Button("Show transcript", action: openTranscript)
                 .buttonStyle(.link)
                 .help("Show the transcript")
         } else if p.values.count == 1, let url = URL(string: p.values[0]), url.scheme == "file" {
             let name = url.deletingLastPathComponent().lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            if let openTranscript, url.lastPathComponent == "transcript.md" {
+            if linksTranscript, url.lastPathComponent == "transcript.md" {
                 Button(name, action: openTranscript)
                     .buttonStyle(.link)
                     .help("Show the transcript")
             } else {
-                Link(name, destination: url)
-                    .help(url.path)
+                // shown in finder rather than opened, since a note could name any file
+                Button(name) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    .buttonStyle(.link)
+                    .help("Show \(url.path) in Finder")
             }
         } else {
             FlowLayout(spacing: 6, trailing: false) {
@@ -103,6 +119,8 @@ struct NoteMarkdown: View {
             }
         }
     }
+
+    private func openTranscript() { store.showTab = .transcript }
 
     // '[[Name]]' or '[[Name|alias]]' as the name shown, anything else as it is
     private static func unlink(_ value: String) -> String {
@@ -262,7 +280,7 @@ struct NoteMarkdown: View {
                 .lineSpacing(3)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -281,5 +299,26 @@ struct NoteMarkdown: View {
             result[run.range].foregroundColor = accent
         }
         return result
+    }
+}
+
+extension OpenURLAction {
+    // links clicked in a note or an answer: wemmick's own open the meeting here, web pages,
+    // mail, obsidian and the to-do apps open as usual, a file is shown in finder, and any other
+    // scheme, which could start some other app, does nothing
+    @MainActor static func wemmick(_ store: Store) -> OpenURLAction {
+        OpenURLAction { url in
+            switch url.scheme?.lowercased() ?? "" {
+            case "wemmick", "heron", "boswell":
+                return store.open(link: url) ? .handled : .discarded
+            case "http", "https", "mailto", "obsidian", "things", "todoist", "x-apple-reminderkit":
+                return .systemAction
+            case "file":
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                return .handled
+            default:
+                return .discarded
+            }
+        }
     }
 }

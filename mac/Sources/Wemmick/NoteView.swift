@@ -20,6 +20,9 @@ struct NoteView: View {
     @State private var todoState = TodoState.idle
     @State private var todosReady = false
     @State private var diff: NoteDiff?
+    @State private var diffError: String?
+    // the note failed to load, shown in place of a spinner that never ends
+    @State private var loadError: String?
     @State private var conflict: String?
     @State private var confirmDiscard = false
     @State private var confirmRewrite = false
@@ -35,14 +38,11 @@ struct NoteView: View {
     // with no meeting notes folder, a meeting is marked done rather than sent to obsidian
     private var obsidian: Bool { !(note?.notesDir ?? "").isEmpty }
 
+    @Environment(\.collapseSidebar) private var collapseSidebar
     // where the note starts in the window
     @State private var noteLeft: CGFloat = 0
-    // the side pane opens at its usual width and keeps its own width after, so in a narrow
-    // window, or one made narrower with the pane open, it ran off the right. its widest is
-    // what the window has left beside the note at 380
-    private var inspectorMax: CGFloat? {
-        store.windowWidth.map { max(320, $0 - noteLeft - 380) }
-    }
+    // the meeting's least width beside the side pane, as its column in ContentView has
+    static let meetingMin: CGFloat = 300
 
     var body: some View {
         Group {
@@ -57,6 +57,8 @@ struct NoteView: View {
                 writeForm
             } else if note != nil {
                 editor
+            } else if let loadError {
+                LoadFailed(title: "Couldn't Load the Note", error: loadError) { await load() }
             } else {
                 ProgressView()
             }
@@ -79,18 +81,23 @@ struct NoteView: View {
             // it's only the changes
             VStack(spacing: 0) {
                 switch store.todoApp != nil ? inspectorTab : .changes {
-                case .changes: DiffView(diff: diff)
+                case .changes: DiffView(diff: diff, error: diffError) { await loadDiff() }
                 case .todos: todos
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
-            .inspectorColumnWidth(min: 320, ideal: min(440, inspectorMax ?? 440), max: inspectorMax)
+            .modifier(InspectorFit(noteLeft: noteLeft))
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { noteLeft = $0 }
         .task(id: store.revision) { await load() }
         .onChange(of: job == nil) { if job == nil { Task { await load() } } }
         .onChange(of: text) { scheduleSave() }
-        .onChange(of: showChanges) { if showChanges { Task { await loadDiff() } } }
+        .onChange(of: showChanges) {
+            if showChanges {
+                makeRoom()
+                Task { await loadDiff() }
+            }
+        }
         .onChange(of: inspectorTab) { if inspectorTab == .changes { Task { await loadDiff() } } }
         .onAppear { store.saveNote = (meetingId, { await flush() }) }
         .onDisappear {
@@ -149,37 +156,70 @@ struct NoteView: View {
             }
             HStack(spacing: 10) {
                 Picker("Show", selection: $mode) {
-                    Image(systemName: "eye").help("Formatted").tag(NoteMode.preview)
-                    Image(systemName: "chevron.left.forwardslash.chevron.right").help("Markdown, to edit").tag(NoteMode.source)
+                    Image(systemName: "eye").help("Formatted").accessibilityLabel("Formatted").tag(NoteMode.preview)
+                    Image(systemName: "chevron.left.forwardslash.chevron.right").help("Markdown, to edit")
+                        .accessibilityLabel("Markdown").tag(NoteMode.source)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
                 .help(mode == .preview ? "Showing the note formatted, switch to markdown to edit it" : "Editing the markdown")
+                // in a narrow pane the project field keeps its room: the text size slider goes
+                // first, then the status shortens
                 projectField
-                Spacer()
-                textSizeSlider
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 240, alignment: .trailing)
-                    .help(status)
+                    .layoutPriority(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        textSizeSlider
+                        statusText
+                    }
+                    statusText
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.horizontal, 14)
             .padding(.vertical, 8)
+            .modifier(NoteColumn(scrolls: false))
+            .background(.bar)
             Divider()
             switch mode {
             case .preview:
-                NoteMarkdown(text: text, size: textSize, openTranscript: { store.showTab = .transcript })
+                NoteMarkdown(text: text, size: textSize, linksTranscript: true)
+                    .modifier(NoteColumn(scrolls: true))
             case .source:
                 TextEditor(text: $text)
                     .font(.system(size: textSize, design: .monospaced))
                     .scrollContentBackground(.hidden)
-                    .contentMargins(16, for: .scrollContent)
+                    .modifier(NoteColumn(scrolls: true))
             }
         }
+        // links in the note open meetings here, web pages, obsidian and to-dos, and nothing else
+        .environment(\.openURL, .wemmick(store))
+        // a size picked when the stops were one point apart moves to the nearest stop
+        .onAppear {
+            let lower = Self.textSizes.lowerBound
+            textSize = min(max(lower + ((textSize - lower) / Self.textStep).rounded() * Self.textStep, lower), Self.textSizes.upperBound)
+        }
+        // cmd+= and cmd+- work whether or not the slider has room to show
+        .background {
+            Button("Bigger") { textSize = min(textSize + Self.textStep, Self.textSizes.upperBound) }
+                .keyboardShortcut("=")
+                .opacity(0)
+                .allowsHitTesting(false)
+            Button("Smaller") { textSize = max(textSize - Self.textStep, Self.textSizes.lowerBound) }
+                .keyboardShortcut("-")
+                .opacity(0)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var statusText: some View {
+        Text(status)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: 240, alignment: .trailing)
+            .help(status)
     }
 
     // eight sizes, two points apart, with the original 13 among them
@@ -193,24 +233,10 @@ struct NoteView: View {
             Slider(value: $textSize, in: Self.textSizes, step: Self.textStep)
                 .controlSize(.mini)
                 .frame(width: 90)
+                .accessibilityLabel("Text Size")
             Image(systemName: "textformat.size.larger").foregroundStyle(.secondary)
         }
         .help("Text size")
-        // a size picked when the stops were one point apart moves to the nearest stop
-        .onAppear {
-            let lower = Self.textSizes.lowerBound
-            textSize = min(max(lower + ((textSize - lower) / Self.textStep).rounded() * Self.textStep, lower), Self.textSizes.upperBound)
-        }
-        .background {
-            Button("Bigger") { textSize = min(textSize + Self.textStep, Self.textSizes.upperBound) }
-                .keyboardShortcut("=")
-                .opacity(0)
-                .allowsHitTesting(false)
-            Button("Smaller") { textSize = max(textSize - Self.textStep, Self.textSizes.lowerBound) }
-                .keyboardShortcut("-")
-                .opacity(0)
-                .allowsHitTesting(false)
-        }
     }
 
     private var status: String {
@@ -276,15 +302,16 @@ struct NoteView: View {
                     }
                 }
                 if note?.edited != nil && !sent {
-                    Button("Discard My Edits...") { confirmDiscard = true }
+                    Button("Discard My Edits…") { confirmDiscard = true }
                 }
                 Divider()
                 Button("Copy Note") { store.copy(text, "note") }
-                Button("Export Note...") { export() }
+                Button("Export Note…") { export() }
                 Button("Show in Finder") { Task { await store.reveal(meetingId) } }
             } label: {
                 Label("More", systemImage: "ellipsis.circle")
             }
+            .help("More actions for the note")
 
             if obsidian {
                 Button { requestSend() } label: {
@@ -353,7 +380,7 @@ struct NoteView: View {
                     }
                 }
                 TodoPanel(state: $todoState,
-                          label: sentTodos.isEmpty && note?.todosChecked == nil ? "Find my to-dos" : "Look again",
+                          label: sentTodos.isEmpty && note?.todosChecked == nil ? "Find My To-dos" : "Look Again",
                           find: { try await API.post(API.meeting(meetingId, "todos")) },
                           add: { todos in
                               // the note on disk is rewritten, so unsaved edits go first
@@ -367,6 +394,8 @@ struct NoteView: View {
                               let vault = result.vault == "same" || result.vault == "pulled"
                               store.show("Added \(result.added) to \(store.todoAppName)\(vault ? ", and updated the note in Obsidian" : "")")
                           },
+                          // the ones added are already linked in the note on disk
+                          partlyAdded: { await load(replaceText: true) },
                           enabled: todosReady)
             }
             .padding(14)
@@ -417,7 +446,7 @@ struct NoteView: View {
                 .buttonStyle(.plain)
                 .help("Change the project")
                 Button { Task { await pickProject("") } } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    Label("Clear Project", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
@@ -432,7 +461,7 @@ struct NoteView: View {
             .fixedSize(horizontal: false, vertical: true)
         } else {
             TextField("Project", text: $project, prompt: Text("Search projects"))
-                .frame(maxWidth: 340)
+                .frame(minWidth: 140, maxWidth: 340)
                 .focused($projectFocused)
                 .textInputSuggestions {
                     ForEach(matchingProjects, id: \.name) { p in
@@ -465,9 +494,17 @@ struct NoteView: View {
 
     // keeps unsaved typing unless told to take the server's copy
     private func load(replaceText: Bool = false) async {
-        async let fetched: Note = API.get(API.meeting(meetingId, "note"))
+        async let fetching: Note = API.get(API.meeting(meetingId, "note"))
         async let fetchedLookups: Lookups = API.get(["api", "lookups"])
-        guard let fetched = try? await fetched else { return }
+        let fetched: Note
+        do {
+            fetched = try await fetching
+        } catch {
+            // a note already showing stays, a first load says what went wrong
+            if note == nil && !Task.isCancelled { loadError = error.localizedDescription }
+            return
+        }
+        loadError = nil
         note = fetched
         if replaceText || text == saved {
             saveTask?.cancel()
@@ -489,7 +526,19 @@ struct NoteView: View {
     }
 
     private func loadDiff() async {
-        diff = try? await API.get(API.meeting(meetingId, "note", "diff"))
+        do {
+            diff = try await API.get(API.meeting(meetingId, "note", "diff"))
+            diffError = nil
+        } catch {
+            diffError = error.localizedDescription
+        }
+    }
+
+    // a window too narrow for the sidebar, the list, the note and the side pane together folds
+    // the sidebar away as the pane opens, rather than squeezing the pane under its least width
+    private func makeRoom() {
+        guard let width = store.windowWidth, width - noteLeft - Self.meetingMin < InspectorFit.usual else { return }
+        collapseSidebar()
     }
 
     private func scheduleSave() {
@@ -619,6 +668,48 @@ struct NoteView: View {
     }
 }
 
+// the side pane's width. it opens at its usual width and keeps its own width after, so in a
+// narrow window, or one made narrower with the pane open, it ran off the right. its widest is
+// what the window has left beside the note at its least width, and its least width comes down
+// to that too, though not under 260. reads the window's width here, so resizing redraws only this
+private struct InspectorFit: ViewModifier {
+    @Environment(Store.self) private var store
+    let noteLeft: CGFloat
+    static let usual: CGFloat = 320
+
+    func body(content: Content) -> some View {
+        let room = store.windowWidth.map { $0 - noteLeft - NoteView.meetingMin }
+        let least = room.map { min(Self.usual, max(260, $0)) } ?? Self.usual
+        let most = room.map { max(least, $0) }
+        content.inspectorColumnWidth(min: least, ideal: min(440, most ?? 440), max: most)
+    }
+}
+
+// the note's text column, formatted or as markdown, and the bar above it: at most about 730
+// points of text, centered, with the bar's controls starting where the text does
+struct NoteColumn: ViewModifier {
+    // a scroll view takes the margins inside, so its scroller stays at the pane's edge
+    let scrolls: Bool
+    @State private var width: CGFloat = 0
+
+    static let textWidth: CGFloat = 732
+    static let margin: CGFloat = 24
+
+    func body(content: Content) -> some View {
+        let side = max(Self.margin, (width - Self.textWidth) / 2)
+        Group {
+            if scrolls {
+                content
+                    .contentMargins(.horizontal, side, for: .scrollContent)
+                    .contentMargins(.vertical, Self.margin, for: .scrollContent)
+            } else {
+                content.padding(.horizontal, side)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
 // preferences shared with settings
 enum Prefs {
     // things 3 on or off, from before there was a choice of to-do app. read once to carry
@@ -661,10 +752,14 @@ enum InspectorTab: String, CaseIterable {
 
 struct DiffView: View {
     let diff: NoteDiff?
+    var error: String?
+    var retry: () async -> Void = {}
 
     var body: some View {
         Group {
-            if let diff {
+            if let error, diff == nil {
+                LoadFailed(title: "Couldn't Load the Changes", error: error, retry: retry)
+            } else if let diff {
                 if diff.rows.isEmpty {
                     ContentUnavailableView("No Changes", systemImage: "checkmark",
                                            description: Text("The note matches \(diff.base ?? "the original")."))
@@ -677,7 +772,7 @@ struct DiffView: View {
                                 .padding(.bottom, 8)
                             ForEach(Array(diff.rows.enumerated()), id: \.offset) { _, row in line(row) }
                         }
-                        .padding(12)
+                        .padding(14)
                     }
                 }
             } else {
@@ -689,7 +784,7 @@ struct DiffView: View {
     @ViewBuilder
     private func line(_ row: DiffRow) -> some View {
         if row.kind == "gap" {
-            Text("...")
+            Text("…")
                 .foregroundStyle(.tertiary)
                 .padding(.vertical, 4)
         } else {

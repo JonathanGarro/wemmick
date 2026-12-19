@@ -29,16 +29,16 @@ struct PlaudList: View {
         List(shown) { r in
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(r.name).fontWeight(.medium).lineLimit(2)
+                    Text(r.name).font(.body.weight(.medium)).lineLimit(2)
                         .foregroundStyle(r.hidden == true ? .secondary : .primary)
                     Text([r.date, r.duration].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 status(r)
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
             .onTapGesture { if let id = r.meetingId { store.openMeeting(id) } }
             .help(r.meetingId != nil ? "Open the meeting" : "")
@@ -53,20 +53,19 @@ struct PlaudList: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             // the switch first, with its label on the right
             HStack(spacing: 8) {
-                Toggle("Hide Processed", isOn: $hideImported)
+                Toggle("Hide processed", isOn: $hideImported)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
-                Text("Hide Processed")
+                Text("Hide processed")
                     .onTapGesture { hideImported.toggle() }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .listHeaderInsets()
         }
         .overlay {
             if let error {
-                ContentUnavailableView("Could not reach Plaud", systemImage: "icloud.slash", description: Text(error))
+                ContentUnavailableView("Couldn't Reach Plaud", systemImage: "icloud.slash", description: Text(error))
             } else if recent == nil {
                 ProgressView()
             } else if shown.isEmpty {
@@ -93,6 +92,7 @@ struct PlaudList: View {
             if fresh.count > 1 {
                 ToolbarItem {
                     Button("Import All \(fresh.count)") { Task { await importRecordings(fresh.map(\.plaudId)) } }
+                        .help("Import every new recording in the list")
                 }
             }
         }
@@ -109,10 +109,10 @@ struct PlaudList: View {
         } else if let job = store.jobs.first(where: { $0.plaudId == r.plaudId }), job.status == "processing" {
             Text("\(job.step ?? "importing") \(Int(((job.progress ?? 0) * 100).rounded()))%")
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(.blue)
+                .foregroundStyle(store.accentColor)
                 .lineLimit(1)
         } else if r.status == "queued" || r.status == "processing" || importing.contains(r.plaudId) {
-            StatusText(text: r.status == "processing" ? "Importing" : "Queued", color: .blue)
+            StatusText(text: r.status == "processing" ? "Importing" : "Queued", color: store.accentColor)
         } else {
             StatusText(text: "In the app", color: .green)
         }

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(Store.self) private var store
     @State private var dropping = false
+    @State private var columns = NavigationSplitViewVisibility.automatic
 
     var body: some View {
         @Bindable var store = store
@@ -19,7 +20,7 @@ struct ContentView: View {
                     }
                 }
             } else if store.connected {
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $columns) {
                     Sidebar()
                 } content: {
                     switch store.section {
@@ -48,16 +49,18 @@ struct ContentView: View {
                             .id(id)
                             // a small least width, so opening the to-dos or changes beside it
                             // narrows the meeting rather than pushing the list and the panel
-                            // off either side of the window
-                            .navigationSplitViewColumnWidth(min: 380, ideal: 700)
+                            // off either side of the window. NoteView.meetingMin matches it
+                            .navigationSplitViewColumnWidth(min: NoteView.meetingMin, ideal: 700)
                     } else {
                         ContentUnavailableView("No Meeting Selected", systemImage: "waveform",
                                                description: Text("Drop a recording here to transcribe it."))
                     }
                 }
+                // the note's side pane folds the sidebar away when the window is too narrow for both
+                .environment(\.collapseSidebar, SidebarCollapse { columns = .doubleColumn })
             } else if let error = store.startError {
                 ContentUnavailableView {
-                    Label("Wemmick could not start", systemImage: "exclamationmark.triangle")
+                    Label("Wemmick Couldn't Start", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(error)
                 } actions: {
@@ -90,6 +93,10 @@ struct ContentView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(.regularMaterial, in: Capsule())
+                    // errors stay up for a while, so a click puts them away
+                    .contentShape(Capsule())
+                    .onTapGesture { store.message = nil }
+                    .help("Click to dismiss")
                     .padding(.bottom, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -101,8 +108,9 @@ struct ContentView: View {
         } isTargeted: { dropping = $0 }
         .overlay {
             if dropping {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(store.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
+                // follows the window's own rounded corners, inset by the padding
+                ConcentricRectangle()
+                    .stroke(store.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
                     .padding(6)
                     .allowsHitTesting(false)
             }
@@ -163,17 +171,58 @@ struct UpdateView: View {
     let version: String
 
     var body: some View {
-        HStack {
-            Label("Wemmick \(version) is out", systemImage: "arrow.down.circle")
-                .font(.callout)
-                .lineLimit(1)
-            Spacer()
-            Button("Update") { store.updates.check() }
-                .controlSize(.small)
+        // side by side when the sidebar is wide enough, else the button goes under the words
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                label.lineLimit(1)
+                Spacer()
+                button
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                label.fixedSize(horizontal: false, vertical: true)
+                button
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .sidebarCard()
     }
+
+    private var label: some View {
+        Label("Wemmick \(version) is out", systemImage: "arrow.down.circle")
+            .font(.callout)
+    }
+
+    private var button: some View {
+        Button("Update") { store.updates.check() }
+            .controlSize(.small)
+    }
+}
+
+extension View {
+    // the cards under the sidebar: recording, jobs and updates
+    func sidebarCard(_ fill: some ShapeStyle = .quaternary.opacity(0.5)) -> some View {
+        padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+    }
+}
+
+// folds the sidebar away, for the note's side pane in a narrow window. always equal, so a new
+// closure on each redraw doesn't count as a change to the views that read it
+struct SidebarCollapse: Equatable {
+    let action: () -> Void
+    func callAsFunction() { action() }
+    static func == (a: Self, b: Self) -> Bool { true }
+}
+
+extension EnvironmentValues {
+    @Entry var collapseSidebar = SidebarCollapse {}
+}
+
+extension FocusedValues {
+    // set while the transcript shows, so cmd+f finds in it rather than in the meeting list
+    @Entry var findInTranscript: (() -> Void)?
 }
 
 // a sidebar row, with a little more room between the icon and its name and the name a touch
@@ -316,10 +365,7 @@ struct RecordingView: View {
                     .lineLimit(1)
             }
         }
-        .padding(12)
-        .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+        .sidebarCard(.red.opacity(0.08))
     }
 }
 
@@ -347,6 +393,7 @@ private struct LevelMeter: View {
 
 struct JobsView: View {
     @Environment(Store.self) private var store
+    @State private var removing: Job?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -358,10 +405,12 @@ struct JobsView: View {
                             .truncationMode(.middle)
                         Spacer()
                         if !job.running {
-                            Button { Task { await store.dismiss(job) } } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.secondary)
-                                .help("Dismiss")
+                            Button { Task { await store.dismiss(job) } } label: {
+                                Label("Dismiss", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .help("Dismiss")
                         }
                     }
                     .font(.caption.weight(.medium))
@@ -373,12 +422,32 @@ struct JobsView: View {
                         .font(.caption2)
                         .foregroundStyle(job.status == "failed" ? .red : .secondary)
                         .lineLimit(2)
+                    if job.status == "failed" {
+                        HStack(spacing: 8) {
+                            if job.canRetry == true {
+                                Button("Retry") { Task { await store.retryJob(job.jobId) } }
+                                    .help("Run it again")
+                            }
+                            // a note that failed has nothing of its own to throw away
+                            if job.kind != "note" {
+                                Button("Remove…") { removing = job }
+                                    .help("Move the recording to the Trash")
+                            }
+                        }
+                        .controlSize(.small)
+                        .padding(.top, 2)
+                    }
                 }
             }
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        .padding(8)
+        .sidebarCard()
+        .confirmationDialog("Remove this recording?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove", role: .destructive) {
+                if let job = removing { Task { await store.removeJob(job.jobId) } }
+            }
+        } message: {
+            Text("It moves to the Trash.")
+        }
     }
 }
 
@@ -389,6 +458,8 @@ struct MeetingList: View {
     @State private var newName = ""
     @State private var deleting: Set<String> = []
     @State private var todoFilter = TodoFilter.all
+
+    private var filtering: Bool { store.section == .archive && store.todoApp != nil && todoFilter != .all }
 
     private var shown: [Meeting] {
         var all = store.section == .inbox ? store.inbox : store.archive
@@ -415,6 +486,9 @@ struct MeetingList: View {
 
     var body: some View {
         @Bindable var store = store
+        // worked out once for the list, its overlay and its id
+        let shown = self.shown
+        let pending = self.pending
         List(selection: $store.picked) {
             ForEach(pending) { job in
                 PendingRow(job: job)
@@ -428,7 +502,7 @@ struct MeetingList: View {
         // right-clicking a picked meeting acts on all of them
         .contextMenu(forSelectionType: String.self) { ids in
             if ids.count == 1, let id = ids.first, let m = store.meeting(id) {
-                Button("Rename...") { newName = m.name; renaming = m }
+                Button("Rename…") { newName = m.name; renaming = m }
                 Button("Show in Finder") { Task { await store.reveal(m.meetingId) } }
                 if m.sentPath != nil {
                     Button("Open in Obsidian") { Task { await store.openInObsidian(m.meetingId) } }
@@ -438,9 +512,9 @@ struct MeetingList: View {
                     Button("Move to Inbox") { Task { await store.moveToInbox(m.meetingId) } }
                 }
                 Divider()
-                Button("Delete...", role: .destructive) { deleting = ids }
+                Button("Delete…", role: .destructive) { deleting = ids }
             } else if ids.count > 1 {
-                Button("Delete \(ids.count) Meetings...", role: .destructive) { deleting = ids }
+                Button("Delete \(ids.count) Meetings…", role: .destructive) { deleting = ids }
             }
         }
         // a row added at the top, as a new recording is, keeps the height of a bare row and the
@@ -458,12 +532,18 @@ struct MeetingList: View {
                 } else if store.section == .inbox {
                     ContentUnavailableView("Inbox Zero", systemImage: "tray",
                                            description: Text("Every meeting is done. Drop a recording to start another."))
+                } else if filtering {
+                    ContentUnavailableView {
+                        Label("No Matching Meetings", systemImage: "line.3.horizontal.decrease.circle")
+                    } actions: {
+                        Button("Show All Meetings") { todoFilter = .all }
+                    }
                 } else {
                     ContentUnavailableView("Nothing Archived", systemImage: "archivebox")
                 }
             }
         }
-        .safeAreaInset(edge: .top) { ListSearch(text: $search, prompt: "Search \(store.section.rawValue)") }
+        .safeAreaInset(edge: .top, spacing: 0) { ListSearch(text: $search, prompt: "Search \(store.section.rawValue)") }
         .navigationTitle(store.section.rawValue)
         .navigationSubtitle(store.section == .inbox && store.reviewCount > 0 ? "\(store.reviewCount) to review" : "")
         .navigationSplitViewColumnWidth(min: 260, ideal: 320)
@@ -512,7 +592,7 @@ struct PickedView: View {
         ContentUnavailableView {
             Label("\(store.picked.count) Meetings Selected", systemImage: "square.stack")
         } actions: {
-            Button("Delete \(store.picked.count) Meetings...", role: .destructive) { deleting = store.picked }
+            Button("Delete \(store.picked.count) Meetings…", role: .destructive) { deleting = store.picked }
         }
         .deleteMeetings($deleting)
     }
@@ -553,12 +633,12 @@ struct MeetingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            // a size up from the list's usual, for reading at a glance
+            // the same row style as the other lists
             Text(meeting.name)
-                .font(.system(size: 14, weight: .medium))
+                .font(.body.weight(.medium))
                 .lineLimit(2)
             Text(details)
-                .font(.system(size: 12))
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             // the badges get a line of their own, so a narrow list doesn't squeeze them into the date
@@ -571,12 +651,12 @@ struct MeetingRow: View {
             .padding(.top, 2)
             if let project = meeting.project {
                 Text(project)
-                    .font(.system(size: 12))
+                    .font(.subheadline)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         // the line under the row starts at its left edge. otherwise it lines up with the last
         // label's text, such as "1 sent", and breaks around that label's icon
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
@@ -594,7 +674,7 @@ struct PendingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name)
-                .font(.system(size: 14, weight: .medium))
+                .font(.body.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
             if job.status == "processing" {
@@ -605,12 +685,12 @@ struct PendingRow: View {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 Text(job.status == "queued" ? "Waiting to transcribe" : (job.step ?? "transcribing").capitalizedFirst)
-                    .font(.system(size: 12))
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
@@ -632,6 +712,7 @@ struct ListSearch: View {
     @Binding var text: String
     let prompt: String
     @FocusState private var focused: Bool
+    @FocusedValue(\.findInTranscript) private var findInTranscript
 
     var body: some View {
         HStack(spacing: 6) {
@@ -641,24 +722,39 @@ struct ListSearch: View {
                 .focused($focused)
                 .onExitCommand { text = ""; focused = false }
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Clear the search")
+                Button { text = "" } label: {
+                    Label("Clear", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Clear the search")
             }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        // cmd+f finds in the list, as the toolbar's search field did
+        .listHeaderInsets()
+        // cmd+f finds in the list, as the toolbar's search field did, or in the transcript
+        // when that's showing beside it
         .background {
-            Button("Find") { focused = true }
-                .keyboardShortcut("f")
-                .opacity(0)
-                .allowsHitTesting(false)
+            Button("Find") {
+                if let findInTranscript { findInTranscript() } else { focused = true }
+            }
+            .keyboardShortcut("f")
+            .opacity(0)
+            .allowsHitTesting(false)
         }
+    }
+}
+
+extension View {
+    // a bar over a list column, as far from the column's top as from its sides. the list's own
+    // inset above its first row makes up the rest of the gap below. goes with
+    // safeAreaInset(edge: .top, spacing: 0)
+    func listHeaderInsets() -> some View {
+        padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
     }
 }
 
@@ -672,12 +768,12 @@ struct TodoBadge: View {
             EmptyView()
         } else if let sent = meeting.todosSent, sent > 0 {
             Label("\(Int(sent)) sent", systemImage: "checkmark.circle")
-                .font(.system(size: 11, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .help("To-dos sent from this meeting")
         } else if let checked = meeting.todosChecked {
             Text("no to-dos")
-                .font(.system(size: 11))
+                .font(.caption)
                 .foregroundStyle(.tertiary)
                 .help("Checked \(checked.prefix(10))")
         }

@@ -136,23 +136,23 @@ struct ConversationList: View {
         let chat = store.chat
         List(selection: Binding(get: { chat.conversationId }, set: { id in Task { await chat.open(id, store: store) } })) {
             ForEach(chat.conversations) { c in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(c.title ?? "Naming...")
-                        .fontWeight(.medium)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(c.title ?? "Naming…")
+                        .font(.body.weight(.medium))
                         .lineLimit(2)
                     Text([when(c.updated), count(c.questions, "question")].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
                 .tag(c.conversationId)
                 .contextMenu {
-                    Button("Rename...") { newName = c.title ?? ""; renaming = c }
-                    Button("Delete...", role: .destructive) { deleting = c }
+                    Button("Rename…") { newName = c.title ?? ""; renaming = c }
+                    Button("Delete…", role: .destructive) { deleting = c }
                 }
             }
         }
-        // a new conversation's row is first measured as "Naming..." alone, and keeps that height
+        // a new conversation's row is first measured as "Naming…" alone, and keeps that height
         // once its title, date and count arrive, so the list is built afresh when they change
         .id(chat.conversations.map { "\($0.conversationId) \($0.title ?? "") \($0.updated ?? "") \($0.questions ?? 0)" })
         .overlay {
@@ -217,8 +217,9 @@ struct ChatView: View {
             composer
         }
         .navigationTitle(chat.turns.isEmpty ? "New Conversation" : chat.title ?? "New Conversation")
-        // meeting links in answers open the meeting here, at the moment when given
-        .environment(\.openURL, OpenURLAction { url in store.open(link: url) ? .handled : .systemAction })
+        // meeting links in answers open the meeting here, at the moment when given. web links
+        // open as usual and other schemes are dropped
+        .environment(\.openURL, .wemmick(store))
         .onAppear { focused = true }
     }
 
@@ -276,7 +277,7 @@ struct ChatView: View {
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(textOnAccent(store.accent))
                     .background(store.accentColor, in: RoundedRectangle(cornerRadius: 14))
             }
             if let error = turn.error {
@@ -329,7 +330,9 @@ struct ChatView: View {
                 .background(.background, in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary))
             Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 24))
+                Label("Ask", systemImage: "arrow.up.circle.fill")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 24))
             }
             .buttonStyle(.borderless)
             .disabled(!ready || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -425,7 +428,11 @@ struct TodoPanel: View {
     }
     // runs after adding, in place of the added message
     var added: ((Added) async -> Void)?
+    // runs when only some were added, as those may have changed things, such as the note
+    var partlyAdded: (() async -> Void)?
     @State private var adding = false
+    // why some to-dos weren't added, shown over the ones still to add
+    @State private var addError: String?
     var enabled = true
 
     var body: some View {
@@ -464,10 +471,18 @@ struct TodoPanel: View {
                     row(found, i)
                     if i < found.todos.count - 1 { Divider() }
                 }
+                if let addError {
+                    Label(addError, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Spacer()
-                    Button("Cancel") { state = .idle }
-                    Button(adding ? "Adding" : "Add \(chosen) to \(found.appName ?? store.todoAppName)") { Task { await add(found) } }
+                    Button("Cancel") {
+                        addError = nil
+                        state = .idle
+                    }
+                    Button(adding ? "Adding…" : "Add \(chosen) to \(found.appName ?? store.todoAppName)") { Task { await add(found) } }
                         .buttonStyle(.borderedProminent)
                         .disabled(chosen == 0 || adding)
                 }
@@ -579,8 +594,21 @@ struct TodoPanel: View {
         adding = true
         defer { adding = false }
         do {
-            let result = try await add(found.todos.filter(\.keep))
+            let kept = found.todos.filter(\.keep)
+            let result = try await add(kept)
             await store.refresh()
+            // some failed: only those stay in the panel, so trying again doesn't add the rest twice
+            let failed = (result.failed ?? []).filter { kept.indices.contains($0) }
+            if !failed.isEmpty {
+                var rest = found
+                rest.todos = failed.map { kept[$0] }
+                state = .ready(rest)
+                await partlyAdded?()
+                let done = result.added > 0 ? "Added \(result.added), but \(failed.count) couldn't be added" : "Couldn't add them"
+                addError = "\(done)\(result.error.map { ": \($0)" } ?? ".")"
+                return
+            }
+            addError = nil
             if let added { await added(result) } else { state = .added(result.added) }
         } catch {
             store.show(error.localizedDescription)
@@ -618,4 +646,10 @@ struct DeadlineField: View {
         }
         .fixedSize()
     }
+}
+
+// text on a fill of the accent color: white, except on green and orange, which are too light
+// for white to read well
+func textOnAccent(_ accent: String) -> Color {
+    accent == "green" || accent == "orange" ? .black.opacity(0.85) : .white
 }

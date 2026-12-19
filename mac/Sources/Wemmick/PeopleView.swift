@@ -28,22 +28,22 @@ struct PeopleList: View {
     var body: some View {
         @Bindable var store = store
         List(shown, selection: $store.personSelection) { p in
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(p.name).fontWeight(.medium)
+                    Text(p.name).font(.body.weight(.medium))
                     Spacer()
                     Text(count(p.meetings, "meeting"))
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 if !p.subtitle.isEmpty {
                     Text(p.subtitle)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
             .tag(p.personId)
         }
         .overlay {
@@ -53,9 +53,9 @@ struct PeopleList: View {
                                              description: Text("People are added when you name a speaker.")) }
             }
         }
-        .safeAreaInset(edge: .top) { ListSearch(text: $search, prompt: "Name, organization or team") }
+        .safeAreaInset(edge: .top, spacing: 0) { ListSearch(text: $search, prompt: "Name, organization or team") }
         .navigationTitle("People")
-        .navigationSubtitle("\(store.people.count) people")
+        .navigationSubtitle(store.people.count == 1 ? "1 person" : "\(store.people.count) people")
         .navigationSplitViewColumnWidth(min: 240, ideal: 290)
         .toolbar {
             ToolbarItem {
@@ -78,6 +78,7 @@ struct PersonView: View {
     @Environment(Store.self) private var store
     let personId: String
     @State private var meetings: [PersonMeeting]?
+    @State private var loadError: String?
     @State private var selected: Set<String> = []
     @State private var sortOrder = [KeyPathComparator(\PersonMeeting.sortDate, order: .reverse)]
     @State private var editing = false
@@ -101,9 +102,17 @@ struct PersonView: View {
             .sheet(isPresented: $editing) {
                 EditPersonSheet(person: person)
             }
-            .task(id: store.revision) {
-                meetings = try? await API.get(["api", "people", personId, "meetings"])
-            }
+            .task(id: store.revision) { await loadMeetings() }
+        }
+    }
+
+    // a failed reload keeps the meetings already showing
+    private func loadMeetings() async {
+        do {
+            meetings = try await API.get(["api", "people", personId, "meetings"])
+            loadError = nil
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
@@ -112,7 +121,7 @@ struct PersonView: View {
             HStack(spacing: 14) {
                 Text(initials(person.name))
                     .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(textOnAccent(store.accent))
                     .frame(width: 52, height: 52)
                     .background(store.accentColor.gradient, in: Circle())
                 VStack(alignment: .leading, spacing: 3) {
@@ -167,9 +176,14 @@ struct PersonView: View {
             if let id = ids.first { store.openMeeting(id) }
         }
         .overlay {
-            if meetings == nil { ProgressView() }
-            else if meetings?.isEmpty == true {
-                ContentUnavailableView("Not tagged in any meetings yet", systemImage: "calendar")
+            if meetings == nil {
+                if let loadError {
+                    LoadFailed(title: "Couldn't Load the Meetings", error: loadError) { await loadMeetings() }
+                } else {
+                    ProgressView()
+                }
+            } else if meetings?.isEmpty == true {
+                ContentUnavailableView("No Meetings Yet", systemImage: "calendar")
             }
         }
     }
@@ -218,7 +232,7 @@ struct EditPersonSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(saving ? "Saving" : "Save") { Task { await save() } }
+                Button(saving ? "Saving…" : "Save") { Task { await save() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -270,7 +284,7 @@ struct ChipsField: View {
                             HStack(spacing: 4) {
                                 Text(value)
                                 Button { values.removeAll { $0 == value } } label: {
-                                    Image(systemName: "xmark.circle.fill")
+                                    Label("Remove \(value)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.secondary)
@@ -381,8 +395,7 @@ struct ImportedView: View {
                     }
                 }
             } else if let error {
-                ContentUnavailableView("Could not load this meeting", systemImage: "exclamationmark.triangle",
-                                       description: Text(error))
+                LoadFailed(title: "Couldn't Load This Meeting", error: error) { await load() }
             } else {
                 ProgressView()
             }
@@ -398,9 +411,15 @@ struct ImportedView: View {
                 .help("Open the note in Obsidian")
             }
         }
-        .task {
-            do { meeting = try await API.get(API.meeting(meetingId, "imported")) }
-            catch { self.error = error.localizedDescription }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            meeting = try await API.get(API.meeting(meetingId, "imported"))
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

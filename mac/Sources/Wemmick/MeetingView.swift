@@ -31,8 +31,7 @@ struct MeetingView: View {
                 case .note: NoteView(meetingId: meetingId, tab: tabBinding)
                 }
             } else if let error {
-                ContentUnavailableView("Could not load this meeting", systemImage: "exclamationmark.triangle",
-                                       description: Text(error))
+                LoadFailed(title: "Couldn't Load This Meeting", error: error) { await load() }
             } else {
                 ProgressView()
             }
@@ -56,7 +55,7 @@ struct MeetingView: View {
     private var subtitle: String {
         guard let detail else { return "" }
         var parts = [detail.date, detail.minutes.map { "\(Int($0.rounded())) min" },
-                     "\(detail.speakers.count) speakers"].compactMap { $0 }
+                     count(Double(detail.speakers.count), "speaker")].compactMap { $0 }
         if detail.split == true, let owner = detail.owner { parts.append("\(owner) on their own channel") }
         return parts.joined(separator: " · ")
     }
@@ -65,6 +64,7 @@ struct MeetingView: View {
         do {
             let loaded: MeetingDetail = try await API.get(API.meeting(meetingId))
             detail = loaded
+            error = nil
             // open where the meeting is in its workflow, as the inbox does
             if tab == nil {
                 // the note, unless speakers still need naming
@@ -72,7 +72,24 @@ struct MeetingView: View {
                 store.showTab = nil
             }
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+
+// in place of a spinner when a load fails, with a way to try it again
+struct LoadFailed: View {
+    let title: String
+    let error: String
+    let retry: () async -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(title, systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(error)
+        } actions: {
+            Button("Try Again") { Task { await retry() } }
         }
     }
 }
@@ -135,7 +152,7 @@ struct SpeakersView: View {
             ToolbarItem { TabPicker(tab: $tab) }
             ToolbarSpacer(.flexible)
             ToolbarItem {
-                Button(saving ? "Saving" : "Save Names") { Task { await apply() } }
+                Button(saving ? "Saving…" : "Save Names") { Task { await apply() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(decisions.isEmpty || saving)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -187,10 +204,13 @@ struct SpeakersView: View {
                     Button {
                         Task { await player.toggle(key, meeting: detail.meetingId, speaker: spk.speaker, start: clip.start, end: clip.end) }
                     } label: {
-                        Image(systemName: player.playing == key ? "stop.fill" : "play.fill")
+                        Label(player.playing == key ? "Stop" : "Play",
+                              systemImage: player.playing == key ? "stop.fill" : "play.fill")
+                            .labelStyle(.iconOnly)
                             .frame(width: 14)
                     }
                     .buttonStyle(.borderless)
+                    .help(player.playing == key ? "Stop playing" : "Play this clip")
                     Text(timestamp(clip.start))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -203,7 +223,8 @@ struct SpeakersView: View {
 
         let suggestions = spk.suggestions.filter { $0.score > 0.3 }
         if !suggestions.isEmpty {
-            HStack {
+            // wraps onto more lines in a narrow pane
+            FlowLayout(spacing: 6, trailing: false) {
                 ForEach(suggestions, id: \.name) { s in
                     let chosen = decisions[spk.speaker] == .name(s.name, enroll: enroll(spk))
                     Button {
@@ -233,22 +254,29 @@ struct SpeakersView: View {
                 .disabled(typedName(spk).isEmpty)
         }
 
-        HStack {
-            let others = detail.speakers.filter { $0.speaker != spk.speaker && !$0.isMic }
-            if !spk.isMic && !others.isEmpty {
-                Picker("Same person as", selection: sameBinding(spk)) {
-                    Text("Choose").tag(String?.none)
-                    ForEach(others) { Text($0.label).tag(Optional($0.speaker)) }
-                }
-                .fixedSize()
+        // one line when there's room, else one under another
+        ViewThatFits(in: .horizontal) {
+            HStack { otherChoices(spk) }
+            VStack(alignment: .leading, spacing: 8) { otherChoices(spk) }
+        }
+    }
+
+    @ViewBuilder
+    private func otherChoices(_ spk: Speaker) -> some View {
+        let others = detail.speakers.filter { $0.speaker != spk.speaker && !$0.isMic }
+        if !spk.isMic && !others.isEmpty {
+            Picker("Same person as", selection: sameBinding(spk)) {
+                Text("Choose").tag(String?.none)
+                ForEach(others) { Text($0.label).tag(Optional($0.speaker)) }
             }
-            Button(decisions[spk.speaker] == .skip ? "Will Stay Unnamed" : "Leave Unnamed") {
-                decisions[spk.speaker] = decisions[spk.speaker] == .skip ? nil : .skip
-            }
-            if decisions[spk.speaker] != nil {
-                Button("Undo") { decisions[spk.speaker] = nil }
-                    .buttonStyle(.link)
-            }
+            .fixedSize()
+        }
+        Button(decisions[spk.speaker] == .skip ? "Will Stay Unnamed" : "Leave Unnamed") {
+            decisions[spk.speaker] = decisions[spk.speaker] == .skip ? nil : .skip
+        }
+        if decisions[spk.speaker] != nil {
+            Button("Undo") { decisions[spk.speaker] = nil }
+                .buttonStyle(.link)
         }
     }
 
@@ -392,7 +420,9 @@ struct TranscriptView: View {
     let meetingId: String
     @Binding var tab: Tab
     @State private var transcript: Transcript?
+    @State private var loadError: String?
     @State private var filter = ""
+    @FocusState private var filterFocused: Bool
     @State private var highlighted: Double?
     // replacing fixes the filter's word throughout the meeting
     @State private var replacing = false
@@ -456,8 +486,19 @@ struct TranscriptView: View {
         .onChange(of: store.focusTime) { focus(proxy) }
         }
         .overlay {
-            if transcript == nil { ProgressView() }
-            else if turns.isEmpty { ContentUnavailableView.search(text: filter) }
+            if transcript == nil {
+                if let loadError {
+                    LoadFailed(title: "Couldn't Load the Transcript", error: loadError) { await load() }
+                } else {
+                    ProgressView()
+                }
+            } else if turns.isEmpty {
+                if filter.isEmpty {
+                    ContentUnavailableView("No Speech Found", systemImage: "waveform.slash")
+                } else {
+                    ContentUnavailableView.search(text: filter)
+                }
+            }
         }
         .safeAreaInset(edge: .top) {
             VStack(spacing: 6) {
@@ -466,6 +507,7 @@ struct TranscriptView: View {
                         .foregroundStyle(.secondary)
                     TextField(replacing ? "Find" : "Filter the transcript", text: $filter)
                         .textFieldStyle(.plain)
+                        .focused($filterFocused)
                     if !filter.isEmpty {
                         Text(replacing ? "\(replaceCount) to replace" : "\(turns.count) of \(transcript?.turns.count ?? 0)")
                             .foregroundStyle(.secondary)
@@ -498,9 +540,14 @@ struct TranscriptView: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
             .background(.bar)
+            // the same bar as over the note
+            .overlay(alignment: .bottom) { Divider() }
         }
+        // cmd+f, which the meeting list's search field handles, finds in here instead
+        .focusedSceneValue(\.findInTranscript) { filterFocused = true }
         .toolbar {
             ToolbarItem { TabPicker(tab: $tab) }
             ToolbarSpacer(.flexible)
@@ -516,7 +563,18 @@ struct TranscriptView: View {
                     .help("Show the transcript file in Finder")
             }
         }
-        .task(id: store.revision) { transcript = try? await API.get(API.meeting(meetingId, "transcript")) }
+        .task(id: store.revision) { await load() }
+    }
+
+    // a failed reload keeps the transcript already showing
+    private func load() async {
+        do {
+            transcript = try await API.get(API.meeting(meetingId, "transcript"))
+            loadError = nil
+        } catch {
+            // a load cut short by a newer one isn't a failure
+            if !Task.isCancelled { loadError = error.localizedDescription }
+        }
     }
 
     private var canReplace: Bool {
