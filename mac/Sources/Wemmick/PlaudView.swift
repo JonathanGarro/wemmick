@@ -8,6 +8,7 @@ struct PlaudList: View {
     @State private var error: String?
     @State private var importing: Set<String> = []
     @State private var showHidden = false
+    @State private var signingIn = false
     @AppStorage(Prefs.hideImported) private var hideImported = true
 
     private var hiddenCount: Int { (recent?.recordings ?? []).filter { $0.hidden == true }.count }
@@ -64,7 +65,18 @@ struct PlaudList: View {
             .listHeaderInsets()
         }
         .overlay {
-            if let error {
+            if recent?.signedOut == true {
+                ContentUnavailableView {
+                    Label("Signed Out of Plaud", systemImage: "person.crop.circle.badge.exclamationmark")
+                } description: {
+                    Text("Plaud's sign-in has expired. Sign in again to see your recordings.")
+                } actions: {
+                    Button(signingIn ? "Waiting for the Browser…" : "Sign In…") { Task { await signIn() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(signingIn)
+                        .help("Open Plaud's sign in page in your browser")
+                }
+            } else if let error {
                 ContentUnavailableView("Couldn't Reach Plaud", systemImage: "icloud.slash", description: Text(error))
             } else if recent == nil {
                 ProgressView()
@@ -127,6 +139,23 @@ struct PlaudList: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    // the browser opens on plaud's sign in page, and the list loads again once it's done
+    private func signIn() async {
+        signingIn = true
+        defer { signingIn = false }
+        do {
+            var account: PlaudAccount = try await API.post(["api", "plaud", "login"])
+            while account.signingIn, !Task.isCancelled {
+                try await Task.sleep(for: .seconds(1.5))
+                account = try await API.get(["api", "plaud", "account"])
+            }
+            if let error = account.error, !account.signedIn { store.show(error) }
+        } catch {
+            store.show(error.localizedDescription)
+        }
+        await load()
     }
 
     private func hide(_ r: PlaudRecording, _ hidden: Bool) async {

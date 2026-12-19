@@ -76,8 +76,18 @@ def _failure(result):
     return RuntimeError(lines[-1] if lines else f"The Plaud command failed (exit code {result.returncode})")
 
 
+class SignedOut(RuntimeError):
+    """plaud's sign in is missing or has expired, which only signing in again fixes."""
+
+    def __init__(self):
+        super().__init__("Plaud's sign-in has expired. Sign in again under Settings, Plaud")
+
+
 def _cli(*args, timeout=CLI_TIMEOUT_S):
     result = _run(args, timeout)
+    # the cli's own message says to run plaud login in a terminal, which the app does for you
+    if result.returncode == AUTH_FAILED and args[0] not in ("login", "logout"):
+        raise SignedOut()
     if result.returncode != 0:
         raise _failure(result)
     return result.stdout

@@ -1214,6 +1214,9 @@ def create_app():
     def plaud_recent():
         try:
             recordings = plaud.recent(PLAUD_DAYS)
+        except plaud.SignedOut:
+            # the page offers to sign in rather than showing an error
+            return {"days": PLAUD_DAYS, "recordings": [], "signed_out": True}
         except FileNotFoundError:
             raise HTTPException(503, "the plaud cli is not installed, see the readme")
         except RuntimeError as err:

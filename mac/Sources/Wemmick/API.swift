@@ -587,6 +587,8 @@ struct PlaudRecording: Codable, Identifiable, Hashable {
 struct PlaudRecent: Codable {
     let days: Int
     let recordings: [PlaudRecording]
+    // plaud's sign in has expired, so there's nothing to list until it's renewed
+    var signedOut: Bool?
 }
 
 struct PlaudAccount: Codable {
