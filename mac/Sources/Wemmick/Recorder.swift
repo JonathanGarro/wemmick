@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreAudio
 import Observation
@@ -34,9 +35,13 @@ final class Recorder {
     // answers whether this recording started the audio hijack session, so stopping stops it.
     // one already running is left running
     private var backupStart: (name: String, task: Task<Bool, Never>)?
+    // the last recording's backup on its way to being stopped, which a recording started
+    // before the stop goes out takes over rather than have it stopped from under it
+    private var backupStopping: BackupHandoff?
     private var session: RecordingSession?
     private var meterTask: Task<Void, Never>?
     private var muteTask: Task<Void, Never>?
+    private var sleepObservers: [NSObjectProtocol] = []
 
     static let folder = Server.appSupport.appending(path: "recordings")
 
@@ -71,12 +76,42 @@ final class Recorder {
         }
         if followZoomMute { watchZoomMute(session) }
         if let audioHijackSession { startBackup(audioHijackSession) }
+        watchSleep()
+    }
+
+    // core audio devices don't come back from sleep reliably, so both sides are rebuilt on waking
+    private func watchSleep() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+                Server.log("the Mac is going to sleep during the recording")
+            },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let session = self?.session else { return }
+                    Server.log("the Mac woke during the recording, starting the mic and the Mac's audio again")
+                    session.rebuild()
+                }
+            },
+        ]
     }
 
     private func startBackup(_ name: String) {
         backup = ("Starting \(name) in Audio Hijack…", true)
+        let previous = backupStopping?.name == name ? backupStopping : nil
+        if let previous, !previous.sending { previous.taken = true }
+        if previous != nil { backupStopping = nil }
         let task = Task { [weak self] () -> Bool in
-            let outcome = await AudioHijack.start(session: name)
+            var outcome: AudioHijack.Outcome?
+            if let previous, previous.taken, await previous.started.value {
+                // the last recording started it and it's still going, so this one carries it on
+                Server.log("backup in Audio Hijack: carried on from the last recording (\(name))")
+                outcome = .started
+            } else {
+                // the last recording's stop has gone out, so this starts it again once that's done
+                await previous?.stopped?.value
+                outcome = await AudioHijack.start(session: name)
+            }
             let (text, ok): (String, Bool) = switch outcome {
             case .started, .stopped: ("Audio Hijack is recording too, in \(name)", true)
             case .already: ("\(name) was already running in Audio Hijack, and is left running", true)
@@ -90,15 +125,20 @@ final class Recorder {
         backupStart = (name, task)
     }
 
-    // stops the audio hijack session if this recording started it, once it's done starting
+    // stops the audio hijack session if this recording started it, once it's done starting,
+    // unless the next recording has taken it over by then
     private func stopBackup() {
         guard let (name, task) = backupStart else { return }
         backupStart = nil
         backup = nil
-        Task {
-            guard await task.value else { return }
+        let handoff = BackupHandoff(name: name, started: task)
+        backupStopping = handoff
+        handoff.stopped = Task { [weak self] in
+            guard await task.value, !handoff.taken else { return }
+            handoff.sending = true
             let outcome = await AudioHijack.stop(session: name)
             Server.log("backup in Audio Hijack: \(outcome?.rawValue ?? "no answer to stopping") (\(name))")
+            if self?.backupStopping === handoff { self?.backupStopping = nil }
         }
     }
 
@@ -129,6 +169,8 @@ final class Recorder {
         muteTask?.cancel()
         muteTask = nil
         mutedInZoom = false
+        sleepObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        sleepObservers = []
         stopBackup()
         session.stop()
         self.session = nil
@@ -165,6 +207,24 @@ final class Recorder {
             try output.write(from: buffer)
         }
         return m4a
+    }
+}
+
+// one recording's audio hijack session between its stop being asked for and sent
+@MainActor
+private final class BackupHandoff {
+    let name: String
+    // true when that recording started the session itself
+    let started: Task<Bool, Never>
+    var stopped: Task<Void, Never>?
+    // true once the next recording has taken it over, so it's left running
+    var taken = false
+    // true once the stop has gone out, too late to take over
+    var sending = false
+
+    init(name: String, started: Task<Bool, Never>) {
+        self.name = name
+        self.started = started
     }
 }
 
@@ -212,6 +272,24 @@ private final class RecordingSession: @unchecked Sendable {
     private var callProc: AudioDeviceIOProcID?
     private var output: AVAudioFile?
     private var inputListener: AudioObjectPropertyListenerBlock?
+    // the mic's own device and its listeners for a new rate or it going away. on the mic control queue
+    private var micPhysical = AudioObjectID(kAudioObjectUnknown)
+    private var micDeviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var micGeneration = 0
+    private var micAttempt = Date()
+    private var micRestarts = 0
+    private var micWatchdog: DispatchSourceTimer?
+    // writes the call alone while the mic is quiet. on the mic queue
+    private var callAlone: DispatchSourceTimer?
+    private let opened = Date()
+    // set the moment stop is asked for, so nothing starts again after it
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
+    // when the mic's io last ran, for its watchdog and the warning
+    private let lastMic = OSAllocatedUnfairLock<Date?>(initialState: nil)
+    // the mic's name once its io runs, so a mic that never starts isn't shown as recording
+    private let micStarting = OSAllocatedUnfairLock<String?>(initialState: nil)
+    // writes that failed, such as with the disk full, for the warning
+    private let writeFailure = OSAllocatedUnfairLock(initialState: (count: 0, last: Date?.none, message: ""))
     private var outputListener: AudioObjectPropertyListenerBlock?
     private var processListener: AudioObjectPropertyListenerBlock?
     private let micQueue = DispatchQueue(label: "wemmick.recorder.mic", qos: .userInteractive)
@@ -296,13 +374,18 @@ private final class RecordingSession: @unchecked Sendable {
                 AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Self.fileFormat.sampleRate, AVNumberOfChannelsKey: 2,
                 AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
             ], commonFormat: .pcmFormatFloat32, interleaved: false)
-            try connectMic(to: try Self.defaultInputDevice())
+            // on the mic control queue, where the mic's listeners already answer
+            try micControl.sync {
+                try connectMic(to: try Self.defaultInputDevice())
+                micAttempt = Date()
+            }
         } catch {
             Server.log("recorder couldn't start: \(error.localizedDescription)")
             stop()
             throw error
         }
         watchInput()
+        watchMic()
         guard permission != .denied else {
             Server.log("not allowed to record the Mac's audio, recording the mic alone")
             callOn.withLock { $0 = false }
@@ -314,6 +397,7 @@ private final class RecordingSession: @unchecked Sendable {
             // first sound, or a few seconds of silence
             let opened = Date()
             while loudest.withLock({ $0.mic }) <= 1e-5, opened.timeIntervalSinceNow > -Self.micWait {
+                if stopped.withLock({ $0 }) { return }
                 Thread.sleep(forTimeInterval: 0.05)
             }
             Server.log(String(format: "the mic's first sound came after %.1f s", -opened.timeIntervalSinceNow))
@@ -371,8 +455,10 @@ private final class RecordingSession: @unchecked Sendable {
             description.processes = now
             var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyDescription,
                                                      mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-            var value = description
-            AudioObjectSetPropertyData(self.tapID, &address, 0, nil, UInt32(MemoryLayout<CATapDescription>.size), &value)
+            var value = Unmanaged.passUnretained(description)
+            let status = AudioObjectSetPropertyData(self.tapID, &address, 0, nil,
+                                                    UInt32(MemoryLayout<Unmanaged<CATapDescription>>.size), &value)
+            if status != noErr { Server.log("couldn't leave Audio Hijack out of the Mac's audio (error \(status))") }
         }
         var address = Self.processListAddress
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, callControl, block) == noErr {
@@ -412,7 +498,7 @@ private final class RecordingSession: @unchecked Sendable {
             throw RecorderError("Couldn't set up the recording's format")
         }
         let converter = rate == Self.monoFormat.sampleRate ? nil : AVAudioConverter(from: format, to: Self.monoFormat)
-        mic.withLock { $0 = Self.name(of: device) }
+        micStarting.withLock { $0 = Self.name(of: device) }
         let micIndex = micOnRight ? 1 : 0
         try check(AudioDeviceCreateIOProcIDWithBlock(&micProc, micDevice, micQueue) { [weak self] _, input, _, _, _ in
             self?.writeMic(input, format: format, converter: converter, micIndex: micIndex)
@@ -420,9 +506,27 @@ private final class RecordingSession: @unchecked Sendable {
         try check(AudioDeviceStart(micDevice, micProc), "Couldn't start the recorder")
         Server.log("recording from \(Self.name(of: device)), \(channels) channel\(channels == 1 ? "" : "s") at \(Int(rate)) Hz, "
                    + "mic on the \(micOnRight ? "right" : "left")")
+        // the converter is made for the mic's rate, so a new rate needs a new device, as does
+        // the mic going away without the mac's input changing
+        micPhysical = device
+        for selector in [kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyDeviceIsAlive] {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            let reason = selector == kAudioDevicePropertyDeviceIsAlive ? "the mic went away" : "the mic changed its sample rate"
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.scheduleMicReconnect(reason) }
+            if AudioObjectAddPropertyListenerBlock(device, &address, micControl, block) == noErr {
+                micDeviceListeners.append((address, block))
+            }
+        }
     }
 
     private func disconnectMic() {
+        for (address, block) in micDeviceListeners {
+            var address = address
+            AudioObjectRemovePropertyListenerBlock(micPhysical, &address, micControl, block)
+        }
+        micDeviceListeners = []
+        micPhysical = AudioObjectID(kAudioObjectUnknown)
         Self.destroy(&micDevice, &micProc)
     }
 
@@ -466,6 +570,7 @@ private final class RecordingSession: @unchecked Sendable {
 
     // a new tap and the device holding it. runs on the call control queue
     private func startCall() {
+        guard !stopped.withLock({ $0 }) else { return }
         callAttempt = Date()
         do {
             try makeTap()
@@ -502,24 +607,76 @@ private final class RecordingSession: @unchecked Sendable {
         device = AudioObjectID(kAudioObjectUnknown)
     }
 
-    // the recording follows the mac's input to a new mic. if that fails, it tries once more
+    // the recording follows the mac's input to a new mic
     private func watchInput() {
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            guard let self, let device = try? Self.defaultInputDevice() else { return }
-            Server.log("the Mac's input changed to \(Self.name(of: device)) during the recording")
-            self.disconnectMic()
-            do {
-                try self.connectMic(to: device)
-            } catch {
-                Server.log("couldn't switch the recording to it, trying again: \(error.localizedDescription)")
-                self.disconnectMic()
-                do { try self.connectMic(to: device) } catch { Server.log("couldn't switch again: \(error.localizedDescription)") }
-            }
+            self?.reconnectMic("the Mac's input changed")
         }
         var address = Self.defaultInputAddress
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, micControl, block) == noErr {
             inputListener = block
         }
+    }
+
+    // the mic rebuilt on the mac's input as it is now. if that fails, it tries once more, and
+    // after that the watchdog keeps trying. runs on the mic control queue, and does nothing
+    // once stopped, since stopping waits on this queue
+    private func reconnectMic(_ reason: String) {
+        guard !stopped.withLock({ $0 }) else { return }
+        micGeneration += 1
+        defer { micAttempt = Date() }
+        disconnectMic()
+        guard let device = try? Self.defaultInputDevice() else {
+            Server.log("\(reason) during the recording, and there's no input to record from")
+            return
+        }
+        Server.log("\(reason) during the recording, recording from \(Self.name(of: device))")
+        do {
+            try connectMic(to: device)
+        } catch {
+            Server.log("couldn't switch the recording to it, trying again: \(error.localizedDescription)")
+            disconnectMic()
+            guard !stopped.withLock({ $0 }) else { return }
+            do { try connectMic(to: device) } catch { Server.log("couldn't switch again: \(error.localizedDescription)") }
+        }
+    }
+
+    // a new rate or a mic going away comes with other changes a moment apart, so it waits for
+    // them to settle. runs on the mic control queue
+    private func scheduleMicReconnect(_ reason: String) {
+        micGeneration += 1
+        let generation = micGeneration
+        micControl.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, generation == self.micGeneration else { return }
+            self.reconnectMic(reason)
+        }
+    }
+
+    // the mic's io writes the file, so one that stops, as a bluetooth mic can, is rebuilt,
+    // waiting longer each time up to half a minute. meanwhile the call is written alone
+    private func watchMic() {
+        let timer = DispatchSource.makeTimerSource(queue: micControl)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in self?.checkMic() }
+        timer.resume()
+        micWatchdog = timer
+        let writer = DispatchSource.makeTimerSource(queue: micQueue)
+        writer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        writer.setEventHandler { [weak self] in self?.writeCallAlone() }
+        writer.resume()
+        callAlone = writer
+    }
+
+    private func checkMic() {
+        guard !stopped.withLock({ $0 }) else { return }
+        let last = lastMic.withLock { $0 }
+        if let last, last >= micAttempt { micRestarts = 0 }
+        let quiet = -max(last ?? micAttempt, micAttempt).timeIntervalSinceNow
+        // a mic that's never run since it started gets longer, as bluetooth can be slow to begin
+        let wait = (last ?? .distantPast) >= micAttempt ? 2.0 : 5.0
+        guard quiet > min(30, wait * pow(2, Double(micRestarts))) else { return }
+        micRestarts += 1
+        reconnectMic(String(format: "nothing from the mic for %.0f s", quiet))
     }
 
     // and the call side follows its output, since the device it's in goes with the old one
@@ -633,6 +790,8 @@ private final class RecordingSession: @unchecked Sendable {
         guard let output, let (raw, peak) = Self.mix(input, from: { _ in 0 }, format: format),
               let mono = Self.convert(raw, with: converter), let micData = mono.floatChannelData?[0] else { return }
         received.withLock { $0 = true }
+        lastMic.withLock { $0 = Date() }
+        if let name = micStarting.withLock({ n in defer { n = nil }; return n }) { mic.withLock { $0 = name } }
         let frames = Int(mono.frameLength)
         guard frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: Self.fileFormat, frameCapacity: AVAudioFrameCount(frames)),
               let channels = pcm.floatChannelData else { return }
@@ -653,7 +812,41 @@ private final class RecordingSession: @unchecked Sendable {
         }
         if !muted { peaks.withLock { $0.mic = max($0.mic, peak) } }
         loudest.withLock { $0.mic = max($0.mic, peak) }
-        try? output.write(from: pcm)
+        write(pcm, to: output)
+    }
+
+    // while the mic is quiet, switching or stopped, the call's samples are written with the
+    // mic's channel silent, so the call keeps recording. runs on the mic queue, as the mic's io does
+    private func writeCallAlone() {
+        guard let output, -(lastMic.withLock { $0 } ?? opened).timeIntervalSinceNow > 0.3 else { return }
+        let waiting = callSamples.withLockUnchecked { samples in defer { samples.removeAll() }; return samples }
+        guard !waiting.isEmpty, let pcm = AVAudioPCMBuffer(pcmFormat: Self.fileFormat, frameCapacity: AVAudioFrameCount(waiting.count)),
+              let channels = pcm.floatChannelData else { return }
+        pcm.frameLength = AVAudioFrameCount(waiting.count)
+        let micIndex = micOnRight ? 1 : 0
+        channels[micIndex].update(repeating: 0, count: waiting.count)
+        waiting.withUnsafeBufferPointer { channels[1 - micIndex].update(from: $0.baseAddress!, count: waiting.count) }
+        write(pcm, to: output)
+    }
+
+    // a failed write, as with the disk full, is counted for the warning rather than lost
+    // without a word. the reason is looked into now and then, not on every buffer
+    private func write(_ pcm: AVAudioPCMBuffer, to output: AVAudioFile) {
+        do {
+            try output.write(from: pcm)
+        } catch {
+            let count = writeFailure.withLock { f in
+                f.count += 1
+                f.last = Date()
+                return f.count
+            }
+            guard count % 500 == 1 else { return }
+            let free = (try? file.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
+            let message = free.map { $0 < 50_000_000 } == true ? "the disk is full"
+                : error.localizedDescription.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            writeFailure.withLock { $0.message = message }
+            Server.log("couldn't write the recording (\(count) time\(count == 1 ? "" : "s")): \(message)")
+        }
     }
 
     // the tap's two channels, after any of the output device's own, mixed to one and left
@@ -676,6 +869,10 @@ private final class RecordingSession: @unchecked Sendable {
     // never is, means a permission isn't given or the device isn't working. the call side is
     // often silent for real, so only the mic is judged
     func problem(after seconds: TimeInterval) -> String? {
+        let failure = writeFailure.withLock { $0 }
+        if let last = failure.last, last.timeIntervalSinceNow > -3 {
+            return "Recording can't be saved: \(failure.message)."
+        }
         if seconds > 1, callStarting.withLock({ $0 }) {
             return "Answer the prompt about recording the Mac's audio to record the call. Your mic is recording."
         }
@@ -683,8 +880,12 @@ private final class RecordingSession: @unchecked Sendable {
         guard received.withLock({ $0 }) else {
             return "No audio is coming in from the mic. Check Microphone in Privacy & Security."
         }
+        if let last = lastMic.withLock({ $0 }), last.timeIntervalSinceNow < -3 {
+            let callGoing = callOn.withLock { $0 } && callReceived.withLock { $0 }
+            return "The mic stopped, reconnecting." + (callGoing ? " The call is still recording." : "")
+        }
         guard loudest.withLock({ $0.mic }) > 1e-5 else {
-            return "\(micName) is silent. Check Microphone in Privacy & Security, or choose another input."
+            return "\(micName.isEmpty ? "The mic" : micName) is silent. Check Microphone in Privacy & Security, or choose another input."
         }
         guard callOn.withLock({ $0 }) else {
             return "Recording only your mic. To record the call too, allow Wemmick under Screen & System Audio Recording."
@@ -706,10 +907,26 @@ private final class RecordingSession: @unchecked Sendable {
         return (scale(mic), scale(call))
     }
 
-    // the mic stops and the file closes now. the call side stops once it's done starting,
-    // which waits on the permission prompt if it's still up
+    // both sides rebuilt, as after the mac wakes from sleep
+    func rebuild() {
+        micControl.async { [self] in reconnectMic("the Mac woke") }
+        callControl.async { [self] in
+            guard callOn.withLock({ $0 }), callAttempt != nil else { return }
+            stallRestarts = 0
+            stopCall()
+            startCall()
+        }
+    }
+
+    // the file closes now. the devices stop on their control queues, the mic's once any switch
+    // under way is done, which a bluetooth mic can take seconds over, and the call side's once
+    // it's done starting, which waits on the permission prompt if it's still up. nothing
+    // starts again once stopped is set
     func stop() {
-        micControl.sync {
+        stopped.withLock { $0 = true }
+        micControl.async { [self] in
+            micWatchdog?.cancel()
+            micWatchdog = nil
             if let inputListener {
                 var address = Self.defaultInputAddress
                 AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, micControl, inputListener)
@@ -732,6 +949,10 @@ private final class RecordingSession: @unchecked Sendable {
         }
         // closing the file finishes its header
         let seconds = micQueue.sync {
+            callAlone?.cancel()
+            callAlone = nil
+            // what the call sent since the mic last ran, so the end isn't cut off
+            writeCallAlone()
             defer { output = nil }
             return output.map { Double($0.length) / $0.processingFormat.sampleRate }
         }

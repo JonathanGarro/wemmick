@@ -14,6 +14,9 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
     private var inCall: Set<String> = []
     // the app whose call is being recorded, to offer stopping when it hangs up
     private var recordingFor: String?
+    // the app in the last offer to record, which recording from it names the meeting after
+    private var offeredFor: String?
+    private var askedPermission = false
 
     private static let recordAction = "record"
     private static let stopAction = "stop"
@@ -21,14 +24,16 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
     private static let endedCategory = "ended"
 
     // apps that make calls, and browsers, for meet and the others that run in one. a bundle
-    // id matches when it starts with one of these, which takes in their helper processes
+    // id matches when it starts with one of these, which takes in their helper processes.
+    // safari's helpers are webkit's, shared with every app showing a web page, so they're
+    // matched by the app they work for instead
     private static let callApps: [(prefix: String, name: String)] = [
         ("us.zoom", "Zoom"), ("com.microsoft.teams", "Teams"), ("com.cisco.webex", "Webex"),
         ("Cisco-Systems.Spark", "Webex"), ("com.tinyspeck.slackmacgap", "Slack"), ("com.apple.FaceTime", "FaceTime"),
         // facetime's audio runs in this system service rather than in the app
         ("com.apple.avconferenced", "FaceTime"),
         ("com.hnc.Discord", "Discord"), ("net.whatsapp.WhatsApp", "WhatsApp"), ("com.google.Chrome", "Chrome"),
-        ("com.apple.Safari", "Safari"), ("com.apple.WebKit", "Safari"), ("company.thebrowser", "Arc"),
+        ("com.apple.Safari", "Safari"), ("company.thebrowser", "Arc"),
         ("org.mozilla.firefox", "Firefox"), ("com.microsoft.edgemac", "Edge"), ("com.brave.Browser", "Brave"),
     ]
 
@@ -37,7 +42,8 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
         super.init()
     }
 
-    // notifications need the app's bundle, so this does nothing under swift run
+    // notifications need the app's bundle, so this does nothing under swift run. permission to
+    // notify is asked for with the first offer, not here
     func start() {
         guard Bundle.main.bundleIdentifier != nil, timer == nil else { return }
         let center = UNUserNotificationCenter.current()
@@ -50,11 +56,12 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
                                    actions: [UNNotificationAction(identifier: Self.stopAction, title: "Stop Recording")],
                                    intentIdentifiers: []),
         ])
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
         inCall = Self.callAppsUsingMic()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.check() }
         }
+        timer.tolerance = 1
+        self.timer = timer
     }
 
     func stop() {
@@ -71,12 +78,16 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         // a recording started by hand during a call offers to stop when that call ends too
-        if store.recorder.isRecording, recordingFor == nil { recordingFor = now.first }
+        if store.recorder.isRecording {
+            if recordingFor == nil { recordingFor = now.first }
+        } else {
+            recordingFor = nil
+        }
         let started = now.subtracting(inCall)
         let ended = inCall.subtracting(now)
         inCall = now
         if let app = started.first, !store.recorder.isRecording {
-            recordingFor = app
+            offeredFor = app
             notify(category: Self.callCategory, title: "\(Self.name(of: app)) is using the microphone",
                    body: "Record this call to transcribe it with Wemmick?")
         }
@@ -90,13 +101,18 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func notify(category: String, title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        if !askedPermission {
+            askedPermission = true
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.categoryIdentifier = category
         // a newer offer replaces the last one rather than stacking up
         let request = UNNotificationRequest(identifier: "wemmick.call", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        center.add(request)
     }
 
     // shown even while wemmick is in front
@@ -110,10 +126,12 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
         await MainActor.run {
             switch action {
             case Self.recordAction:
-                let app = recordingFor.map(Self.name(of:))
+                let app = offeredFor
                 Task {
                     await store.startRecording()
-                    if let app, store.recorder.isRecording { store.recorder.name = "\(app) \(store.recorder.name)" }
+                    guard let app, store.recorder.isRecording else { return }
+                    recordingFor = app
+                    store.recorder.name = "\(Self.name(of: app)) \(store.recorder.name)"
                 }
             case Self.stopAction:
                 Task { await store.stopRecording() }
@@ -132,10 +150,34 @@ final class CallDetector: NSObject, UNUserNotificationCenterDelegate {
     private static func callAppsUsingMic() -> Set<String> {
         var found: Set<String> = []
         for process in processObjects() where isRunningInput(process) {
-            guard let id = bundleID(of: process), let app = callApps.first(where: { id.hasPrefix($0.prefix) }) else { continue }
+            guard var id = bundleID(of: process) else { continue }
+            if id.hasPrefix("com.apple.WebKit") {
+                guard let app = responsibleApp(of: process) else { continue }
+                id = app
+            }
+            guard let app = callApps.first(where: { id.hasPrefix($0.prefix) }) else { continue }
             found.insert(app.prefix)
         }
         return found
+    }
+
+    // the app a helper process works for, as macos counts it for permissions. it has no
+    // public api, so without it webkit's helpers aren't counted
+    private typealias Responsible = @convention(c) (pid_t) -> pid_t
+    private static let responsible: Responsible? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+        return unsafeBitCast(symbol, to: Responsible.self)
+    }()
+
+    private static func responsibleApp(of process: AudioObjectID) -> String? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var pid = pid_t(0)
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        guard let responsible, AudioObjectGetPropertyData(process, &address, 0, nil, &size, &pid) == noErr, pid > 0 else { return nil }
+        let owner = responsible(pid)
+        guard owner > 0, owner != pid else { return nil }
+        return NSRunningApplication(processIdentifier: owner)?.bundleIdentifier
     }
 
     private static func processObjects() -> [AudioObjectID] {

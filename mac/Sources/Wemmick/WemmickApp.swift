@@ -94,12 +94,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // here rather than in the window's task, which closing the window would cancel
-        Task { await store.start() }
-        callDetector.start()
+        Task {
+            await store.start()
+            await startCallDetectorAfterSetup()
+        }
         // swift run starts a bare binary, which would otherwise have no dock icon or menu bar
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         snapshotIfAsked()
+    }
+
+    // offers to record calls only once setup is done, so its notifications and their permission
+    // prompt don't come up over the setup, or before the app can record
+    private func startCallDetectorAfterSetup() async {
+        while true {
+            if store.connected, !store.showSetup,
+               let settings: SettingsState = try? await API.get(["api", "settings"]), !settings.setupNeeded, !store.showSetup {
+                callDetector.start()
+                return
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
     }
 
     // WEMMICK_SNAPSHOT=/path/to/file.png saves a picture of the window a few seconds after
