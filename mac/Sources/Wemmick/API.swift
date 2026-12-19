@@ -32,6 +32,8 @@ struct Job: Codable, Identifiable, Hashable {
     let error: String?
     let meetingId: String?
     let plaudId: String?
+    // a failed job whose audio is still there to try again with. nil from an older server
+    let canRetry: Bool?
 
     var id: String { jobId }
     var running: Bool { status == "queued" || status == "processing" }
@@ -564,6 +566,9 @@ struct AddTodosRequest: Encodable {
 struct Added: Codable {
     let added: Int
     let vault: String?
+    // the positions of the to-dos that couldn't be added, with why, when only some were
+    let failed: [Int]?
+    let error: String?
 }
 
 struct PlaudRecording: Codable, Identifiable, Hashable {
@@ -668,28 +673,66 @@ enum API {
     }
 
     // sourceType "zoom" says each file has the mic on one channel and the call on the other,
-    // without the server having to work it out
-    static func upload(_ files: [URL], sourceType: String = "auto") async throws -> UploadResult {
+    // without the server having to work it out. each file goes with a "date" field, the day it
+    // was made, for a file with no date in its name. dates overrides that, file by file. the
+    // body is written to a temporary file and sent from there, so an hour of audio isn't held
+    // in memory
+    static func upload(_ files: [URL], sourceType: String = "auto", dates: [Date?] = []) async throws -> UploadResult {
         let boundary = "wemmick-\(UUID().uuidString)"
-        var body = Data()
-        func field(_ name: String, _ value: String) {
-            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
-        }
-        field("source_type", sourceType)
-        for file in files {
-            let scoped = file.startAccessingSecurityScopedResource()
-            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
-            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"files\"; filename=\"\(file.lastPathComponent)\"\r\n")
-            body.append("Content-Type: application/octet-stream\r\n\r\n")
-            body.append(try Data(contentsOf: file))
-            body.append("\r\n")
-        }
-        body.append("--\(boundary)--\r\n")
+        let body = FileManager.default.temporaryDirectory.appending(path: "wemmick-upload-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: body) }
+        try await Task.detached {
+            try writeMultipart(to: body, boundary: boundary, files: files, sourceType: sourceType, dates: dates)
+        }.value
         var request = URLRequest(url: url(["api", "upload"]))
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        return try await send(request)
+        let (data, response) = try await Server.shared.session.upload(for: request, fromFile: body)
+        try check(data, response)
+        return try decoder.decode(UploadResult.self, from: data)
+    }
+
+    private static func writeMultipart(to body: URL, boundary: String, files: [URL], sourceType: String, dates: [Date?]) throws {
+        guard FileManager.default.createFile(atPath: body.path, contents: nil) else {
+            throw APIError(status: 0, message: "Couldn't write the upload to \(body.path)")
+        }
+        let out = try FileHandle(forWritingTo: body)
+        defer { try? out.close() }
+        func write(_ string: String) throws { try out.write(contentsOf: Data(string.utf8)) }
+        func field(_ name: String, _ value: String) throws {
+            try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
+        }
+        let day = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
+        try field("source_type", sourceType)
+        for (i, file) in files.enumerated() {
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            let made = (i < dates.count ? dates[i] : nil)
+                ?? (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate)
+            if let made { try field("date", made.formatted(day)) }
+            try write("--\(boundary)\r\nContent-Disposition: form-data; name=\"files\"; \(dispositionName(file.lastPathComponent))\r\n")
+            try write("Content-Type: application/octet-stream\r\n\r\n")
+            let input = try FileHandle(forReadingFrom: file)
+            defer { try? input.close() }
+            while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+                try out.write(contentsOf: chunk)
+            }
+            try write("\r\n")
+        }
+        try write("--\(boundary)--\r\n")
+    }
+
+    // filename= with quotes, backslashes and line breaks taken out, which would end the header
+    // early, and filename*= with the name as it is, for a server that reads that one
+    static func dispositionName(_ name: String) -> String {
+        let plain = name.replacingOccurrences(of: "\"", with: "'")
+            .replacingOccurrences(of: "\\", with: "-")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+        var allowed = CharacterSet.alphanumerics.intersection(.init(charactersIn: Unicode.Scalar(0)...Unicode.Scalar(127)))
+        allowed.insert(charactersIn: "!#$&+-.^_`|~")
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? plain
+        return "filename=\"\(plain)\"; filename*=UTF-8''\(encoded)"
     }
 
     private static func send<T: Decodable>(_ request: URLRequest) async throws -> T {
@@ -704,8 +747,4 @@ enum API {
         let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
         throw APIError(status: http.statusCode, message: detail ?? "The server answered \(http.statusCode)")
     }
-}
-
-private extension Data {
-    mutating func append(_ string: String) { append(Data(string.utf8)) }
 }

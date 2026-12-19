@@ -13,6 +13,9 @@ final class Server {
     // the python that runs it: the app's environment, or the project folder's .venv under swift run
     let python: URL
     private var process: Process?
+    // told when the server this app started stops without being asked to, as when it crashes
+    var onExit: (@Sendable (Int32) -> Void)?
+    private var stopping = false
     // a secret made each launch and given to the server it starts, which refuses requests
     // without it, so a web page open in a browser can't reach the library through the port
     let token: String
@@ -27,7 +30,10 @@ final class Server {
     private init() {
         var bytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        token = bytes.map { String(format: "%02x", $0) }.joined()
+        // a server started by hand for working on the app shares its token through
+        // WEMMICK_TOKEN. the installed app never has it set, so it makes its own
+        token = ProcessInfo.processInfo.environment["WEMMICK_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? bytes.map { String(format: "%02x", $0) }.joined()
         let config = URLSessionConfiguration.default
         config.httpAdditionalHeaders = ["X-Wemmick-Token": token]
         session = URLSession(configuration: config)
@@ -89,12 +95,33 @@ final class Server {
     func isUp() async -> Bool { await answer() == 200 }
 
     // the status the server answers with, or nil when nothing is listening. 401 is a server
-    // started by another launch, which doesn't know this one's token
-    private func answer() async -> Int? {
+    // started by another launch, which doesn't know this one's token. token overrides the
+    // header, "" for none
+    private func answer(token other: String? = nil) async -> Int? {
         var request = URLRequest(url: baseURL.appending(path: "api/state"))
         request.timeoutInterval = 1
+        if let other { request.setValue(other, forHTTPHeaderField: "X-Wemmick-Token") }
         guard let (_, response) = try? await session.data(for: request) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode
+    }
+
+    // whether the server answering holds this launch's token: it takes ours and turns away
+    // one made up just now. anything else listening on the port answering 200 to every
+    // request would otherwise be sent the library
+    private func holdsToken() async -> Bool {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let wrong = bytes.map { String(format: "%02x", $0) }.joined()
+        let other = await answer(token: wrong)
+        let ours = await answer()
+        return other == 401 && ours == 200
+    }
+
+    // the installed app only uses a server it started. one started by hand, with no token,
+    // is for working on the app, under swift run or with WEMMICK_URL set
+    private var adoptsOthers: Bool {
+        Bundle.main.resourceURL.map { !FileManager.default.fileExists(atPath: $0.appending(path: "server/app.py").path) } ?? true
+            || ProcessInfo.processInfo.environment["WEMMICK_URL"] != nil
     }
 
     // status is told what's happening while the python packages are installed, the first time
@@ -109,7 +136,7 @@ final class Server {
             try await Task.sleep(for: .milliseconds(500))
             code = await answer()
         }
-        if code == 200 { return }
+        if code == 200, adoptsOthers { return }
         if code != nil {
             throw ServerError("Something else is using port \(baseURL.port ?? 8765), where Wemmick's server runs. Quit it and try again.")
         }
@@ -139,18 +166,31 @@ final class Server {
         // homebrew's are added after, for swift run, then node's, for the plaud cli
         var env = ProcessInfo.processInfo.environment
         let helpers = Bundle.main.executableURL?.deletingLastPathComponent().path ?? ""
-        env["PATH"] = ([helpers, "/opt/homebrew/bin", "/usr/local/bin"] + Self.nodeBins + [env["PATH"] ?? "/usr/bin:/bin"])
-            .joined(separator: ":")
+        // the system's folders come before ones the user can write to, so nothing put in
+        // those can stand in for a system tool, and the app's own folder is signed
+        env["PATH"] = ([helpers, "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
+                       + Self.nodeBins + [env["PATH"] ?? ""])
+            .filter { !$0.isEmpty }.joined(separator: ":")
         // each line reaches the log as it's printed, rather than when a buffer fills
         env["PYTHONUNBUFFERED"] = "1"
-        // compiled python goes to the caches folder, since writing it inside the app would break its signature
-        env["PYTHONPYCACHEPREFIX"] = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/Wemmick/pycache").path
+        // the packages are compiled when they're installed, so nothing is written while it
+        // runs: not inside the app, which would break its signature, nor to a cache folder
+        // that could be given compiled code that doesn't match the source
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.removeValue(forKey: "PYTHONPYCACHEPREFIX")
         // the server stops itself when this process goes away
         env["WEMMICK_APP_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         env["WEMMICK_TOKEN"] = token
         p.environment = env
         p.standardOutput = log
         p.standardError = log
+        p.terminationHandler = { [weak self] p in
+            guard let self, !self.stopping else { return }
+            let status = p.terminationStatus
+            Self.log("the server stopped (\(p.terminationReason == .uncaughtSignal ? "signal" : "status") \(status))")
+            self.onExit?(status)
+        }
+        stopping = false
         try p.run()
         process = p
         try await waitUntilUp(p)
@@ -159,7 +199,12 @@ final class Server {
     private func waitUntilUp(_ p: Process) async throws {
         // loading the models' libraries takes a few seconds
         for _ in 0..<300 {
-            if await isUp() { return }
+            if await isUp() {
+                guard await holdsToken() else {
+                    throw ServerError("Something else is answering on port \(baseURL.port ?? 8765), where Wemmick's server runs. Quit it and try again.")
+                }
+                return
+            }
             if !p.isRunning { break }
             try await Task.sleep(for: .milliseconds(200))
         }
@@ -205,13 +250,21 @@ final class Server {
               let lock = try? Data(contentsOf: serverDir.appending(path: "uv.lock")) else { return }
         let envDir = Self.appSupport.appending(path: "env")
         let marker = envDir.appending(path: ".wemmick-lock")
-        let wanted = SHA256.hash(data: lock).map { String(format: "%02x", $0) }.joined()
+        // "compiled" is for installs from before the packages were compiled as they went in,
+        // which are synced once more to compile them
+        let wanted = SHA256.hash(data: lock).map { String(format: "%02x", $0) }.joined() + " compiled"
         if FileManager.default.isExecutableFile(atPath: python.path),
            (try? String(contentsOf: marker, encoding: .utf8)) == wanted {
             return
         }
         status("Installing Wemmick's Python packages")
         try FileManager.default.createDirectory(at: Self.appSupport, withIntermediateDirectories: true)
+        // python and the packages come to about 1.5 GB, with as much again downloading
+        let fresh = !FileManager.default.isExecutableFile(atPath: python.path)
+        if fresh, let free = Self.freeSpace(), free < 3_000_000_000 {
+            throw ServerError(Self.diskFull(free))
+        }
+        let cache = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/Wemmick/uv")
 
         let p = Process()
         p.executableURL = uv
@@ -222,6 +275,10 @@ final class Server {
         env["UV_PROJECT_ENVIRONMENT"] = envDir.path
         // its own python, never homebrew's or the system's
         env["UV_PYTHON_PREFERENCE"] = "only-managed"
+        // downloads kept with the app's other caches, and the packages compiled as they're
+        // installed, since the server writes no compiled files of its own
+        env["UV_CACHE_DIR"] = cache.path
+        env["UV_COMPILE_BYTECODE"] = "1"
         env["NO_COLOR"] = "1"
         p.environment = env
         let output = Pipe()
@@ -242,16 +299,46 @@ final class Server {
         }
         output.fileHandleForReading.readabilityHandler = nil
         guard p.terminationStatus == 0 else {
-            throw ServerError("Couldn't install Wemmick's Python packages. Check the internet connection and try again.\n\n\(lines.last(4))")
+            let output = lines.last(4)
+            if output.localizedCaseInsensitiveContains("no space left") || (Self.freeSpace() ?? .max) < 500_000_000 {
+                throw ServerError(Self.diskFull(Self.freeSpace()) + "\n\n\(output)")
+            }
+            throw ServerError("Couldn't install Wemmick's Python packages. Check the internet connection and try again.\n\n\(output)")
         }
         try wanted.write(to: marker, atomically: true, encoding: .utf8)
+        // the downloads that went into the environment aren't needed again until an update
+        // changes them, so only what's still in use stays
+        let prune = Process()
+        prune.executableURL = uv
+        prune.arguments = ["cache", "prune"]
+        prune.environment = env
+        prune.standardOutput = FileHandle.nullDevice
+        prune.standardError = FileHandle.nullDevice
+        try? prune.run()
+        // compiled files from before, which the server no longer reads
+        try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/Wemmick/pycache"))
     }
 
-    // only stops a server this app started
+    // the space free for the library, or nil when it can't be told
+    private static func freeSpace() -> Int64? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+    }
+
+    private static func diskFull(_ free: Int64?) -> String {
+        let left = free.map { " Only \(Int64($0).formatted(.byteCount(style: .file))) is free." } ?? ""
+        return "There isn't enough room on the disk to install Wemmick's Python packages, which need about 3 GB.\(left) Free up some space and try again."
+    }
+
+    // only stops a server this app started. it's asked to stop, and killed if it hasn't within
+    // a few seconds, so quitting never hangs on it
     func stop() {
         guard let p = process, p.isRunning else { return }
+        stopping = true
         p.terminate()
-        p.waitUntilExit()
+        let deadline = Date().addingTimeInterval(3)
+        while p.isRunning, Date() < deadline { usleep(50_000) }
+        if p.isRunning { kill(p.processIdentifier, SIGKILL) }
     }
 }
 
