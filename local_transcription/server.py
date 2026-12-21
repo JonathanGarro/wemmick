@@ -585,6 +585,10 @@ class NameRequest(BaseModel):
     name: str
 
 
+class MergeRequest(BaseModel):
+    target: str
+
+
 class NoteRequest(BaseModel):
     backend: str = "local"
     # None lets the model suggest one of the library's projects
@@ -1740,6 +1744,26 @@ def create_app():
             pipeline.rename_person(person_id, request.name)
         except ValueError as err:
             raise HTTPException(400, str(err))
+        return {"ok": True}
+
+    @app.post("/api/people/{person_id}/merge")
+    def merge(person_id: str, request: MergeRequest):
+        """fold this person into another: their voice entries and meetings move over, and past
+        transcripts are re-rendered with the other name."""
+        for pid in (person_id, request.target):
+            if not library.person_details(pid):
+                raise HTTPException(404, "no such person")
+        try:
+            pipeline.merge_people(person_id, request.target)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        return {"ok": True}
+
+    @app.post("/api/people/{person_id}/delete")
+    def delete_person(person_id: str):
+        """forget a person and their voice entries. past transcripts keep the name as text."""
+        if not library.delete_person(person_id):
+            raise HTTPException(404, "no such person")
         return {"ok": True}
 
     @app.get("/", response_class=HTMLResponse)

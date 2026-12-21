@@ -620,6 +620,29 @@ final class Store {
 
     func person(_ id: String?) -> Person? { people.first { $0.personId == id } }
 
+    // forget a person and their voice entries. past transcripts keep the name as text
+    func deletePerson(_ person: Person) async {
+        await run {
+            let _: Ok = try await API.post(["api", "people", person.personId, "delete"])
+            if personSelection == person.personId { personSelection = nil }
+            await loadPeople()
+            revision += 1
+            show("Deleted \(person.name)")
+        }
+    }
+
+    // fold one person into another, moving their voice entries and meetings over
+    func mergePerson(_ person: Person, into target: Person) async {
+        await run {
+            let _: Ok = try await API.post(["api", "people", person.personId, "merge"], ["target": target.personId])
+            personSelection = target.personId
+            await loadPeople()
+            await refresh()
+            revision += 1
+            show("Merged \(person.name) into \(target.name). Transcripts updated.")
+        }
+    }
+
     func openMeeting(_ id: String, at seconds: Double? = nil) {
         guard let m = meeting(id) else { return show("That meeting is not in the library") }
         section = m.archived == nil ? .inbox : .archive

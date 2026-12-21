@@ -10,6 +10,8 @@ struct PeopleList: View {
     @Environment(Store.self) private var store
     @State private var search = ""
     @AppStorage("peopleSort") private var sort = PeopleSort.name
+    @State private var deleting: Person?
+    @State private var merging: Person?
 
     private var shown: [Person] {
         // every word has to match the name, an organization or a team
@@ -46,6 +48,15 @@ struct PeopleList: View {
             .padding(.vertical, 4)
             .tag(p.personId)
         }
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let person = store.person(ids.first) {
+                Button("Merge Into…") { merging = person }
+                Divider()
+                Button("Delete…", role: .destructive) { deleting = person }
+            }
+        }
+        .deletePerson($deleting)
+        .sheet(item: $merging) { MergePersonSheet(person: $0) }
         .overlay {
             if shown.isEmpty {
                 if !search.isEmpty { ContentUnavailableView.search(text: search) }
@@ -82,6 +93,8 @@ struct PersonView: View {
     @State private var selected: Set<String> = []
     @State private var sortOrder = [KeyPathComparator(\PersonMeeting.sortDate, order: .reverse)]
     @State private var editing = false
+    @State private var deleting: Person?
+    @State private var merging: Person?
 
     var body: some View {
         if let person = store.person(personId) {
@@ -98,10 +111,22 @@ struct PersonView: View {
                         .help("Edit the name, organizations and teams")
                         .keyboardShortcut("e")
                 }
+                ToolbarItem {
+                    Menu {
+                        Button("Merge Into…") { merging = person }
+                        Divider()
+                        Button("Delete…", role: .destructive) { deleting = person }
+                    } label: {
+                        Label("More", systemImage: "ellipsis")
+                    }
+                    .help("Merge or delete this person")
+                }
             }
             .sheet(isPresented: $editing) {
                 EditPersonSheet(person: person)
             }
+            .sheet(item: $merging) { MergePersonSheet(person: $0) }
+            .deletePerson($deleting)
             .task(id: store.revision) { await loadMeetings() }
         }
     }
@@ -264,6 +289,96 @@ struct EditPersonSheet: View {
             store.show("Saved. Transcripts and notes updated.")
             dismiss()
         }
+    }
+}
+
+extension View {
+    // asks before deleting a person, saying what goes and what stays
+    func deletePerson(_ person: Binding<Person?>) -> some View {
+        modifier(DeletePersonDialog(person: person))
+    }
+}
+
+private struct DeletePersonDialog: ViewModifier {
+    @Environment(Store.self) private var store
+    @Binding var person: Person?
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Delete \(person?.name ?? "")?",
+                                   isPresented: Binding(get: { person != nil }, set: { if !$0 { person = nil } }),
+                                   presenting: person) { p in
+            Button("Delete", role: .destructive) { Task { await store.deletePerson(p) } }
+        } message: { p in
+            let meetings = Int(p.meetings ?? 0)
+            Text(meetings == 0
+                 ? "Their voice profile goes too. This can't be undone."
+                 : "Their voice profile goes too, and they won't be recognized again. The \(count(p.meetings, "meeting")) they're in keep the name as plain text. To keep their meetings under someone else, merge instead.")
+        }
+    }
+}
+
+// picks the person to fold this one into
+struct MergePersonSheet: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let person: Person
+    @State private var search = ""
+    @State private var target: String?
+    @State private var merging = false
+
+    private var candidates: [Person] {
+        let words = search.lowercased().split(separator: " ")
+        return store.people
+            .filter { $0.personId != person.personId }
+            .filter { p in words.allSatisfy { "\(p.name) \(p.organizations ?? "")".lowercased().contains($0) } }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Merge \(person.name) Into…").font(.headline)
+            Text("\(person.name)'s voice entries, meetings, organizations and teams move to the person you pick, and \(person.name) is removed. Past transcripts and notes are updated with the new name.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Search", text: $search, prompt: Text("Name or organization"))
+            List(candidates, selection: $target) { p in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(p.name)
+                        Spacer()
+                        Text(count(p.meetings, "meeting")).foregroundStyle(.secondary)
+                    }
+                    if !p.subtitle.isEmpty {
+                        Text(p.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .tag(p.personId)
+            }
+            .frame(height: 260)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(merging ? "Merging…" : "Merge") { Task { await merge() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(merging || store.person(target) == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .task {
+            // start with the closest name, so a misspelled duplicate lands on the right one
+            search = String(person.name.split(separator: " ").first ?? "")
+        }
+    }
+
+    private func merge() async {
+        guard let into = store.person(target) else { return }
+        merging = true
+        defer { merging = false }
+        await store.mergePerson(person, into: into)
+        dismiss()
     }
 }
 
