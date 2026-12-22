@@ -13,11 +13,14 @@ enum Place: String, Hashable, CaseIterable {
     case vocabulary = "Vocabulary"
     case home = "Data"
     case settings = "Settings"
+    // last, so the pages before them keep their keys in the go menu
+    case projects = "Projects"
+    case topics = "Topics"
 
     static let meetings: [Place] = [.inbox, .plaud, .archive]
     // pages with no list column
     var fullWidth: Bool { [.home, .vocabulary, .settings].contains(self) }
-    static let library: [Place] = [.ask, .people, .vocabulary, .home, .settings]
+    static let library: [Place] = [.ask, .people, .projects, .topics, .vocabulary, .home, .settings]
 
     var icon: String {
         switch self {
@@ -29,6 +32,8 @@ enum Place: String, Hashable, CaseIterable {
         case .people: "person.2"
         case .vocabulary: "character.book.closed"
         case .settings: "gearshape"
+        case .projects: "folder"
+        case .topics: "tag"
         }
     }
 }
@@ -98,6 +103,15 @@ final class Store {
     var owner: String?
     // whether the plaud cli is installed, so the plaud page can be shown
     var plaudInstalled = false
+    // whether settings has a projects and a topics folder, so their pages can be shown
+    var hasProjects = false
+    var hasTopics = false
+    var projectIndex: ProjectIndex?
+    var topics: [Topic]?
+    // why the last load of either failed
+    var indexError: String?
+    var projectSelection: String? = ProcessInfo.processInfo.environment["WEMMICK_ITEM"]
+    var topicSelection: String? = ProcessInfo.processInfo.environment["WEMMICK_ITEM"]
     // the setup shown when the app is first opened, or again from settings
     var showSetup = ProcessInfo.processInfo.environment["WEMMICK_SETUP_STEP"] != nil
     // the to-do app chosen in settings, nil when the to-do features are off
@@ -152,13 +166,20 @@ final class Store {
         // kept so a recording can start without asking the server
         UserDefaults.standard.set(settings.micChannel, forKey: Self.micChannelKey)
         plaudInstalled = settings.plaudInstalled
+        hasProjects = settings.projectIndexDir != nil
+        hasTopics = settings.topicsDir != nil
         todoApp = settings.todoApp == "none" ? nil : settings.todoApp
         if settings.setupNeeded { showSetup = true }
     }
 
-    // the plaud page needs the cli and the switch in settings on
+    // the plaud page needs the cli and the switch in settings on, and projects and topics a folder
     func shows(_ place: Place, plaudEnabled: Bool) -> Bool {
-        place != .plaud || (plaudInstalled && plaudEnabled)
+        switch place {
+        case .plaud: plaudInstalled && plaudEnabled
+        case .projects: hasProjects
+        case .topics: hasTopics
+        default: true
+        }
     }
 
     func meeting(_ id: String?) -> Meeting? { meetings.first { $0.meetingId == id } }
@@ -616,6 +637,42 @@ final class Store {
 
     func loadPeople() async {
         if let found: [Person] = try? await API.get(["api", "people"]) { people = found }
+    }
+
+    func loadProjects() async {
+        do {
+            projectIndex = try await API.get(["api", "projects"])
+            indexError = nil
+        } catch { if !Task.isCancelled { indexError = error.localizedDescription } }
+    }
+
+    func loadTopics() async {
+        do {
+            topics = try await API.get(["api", "topics"])
+            indexError = nil
+        } catch { if !Task.isCancelled { indexError = error.localizedDescription } }
+    }
+
+    func project(_ name: String?) -> Project? { projectIndex?.projects.first { $0.name == name } }
+    func topic(_ name: String?) -> Topic? { topics?.first { $0.name == name } }
+
+    // the library's meetings filed under a project, in any case, as the server matches them
+    func meetings(in project: String) -> [Meeting] {
+        let name = project.lowercased()
+        return meetings.filter { $0.project?.lowercased() == name }
+    }
+
+    func setStatus(_ status: String, of project: Project) async {
+        await run {
+            let _: Ok = try await API.post(["api", "projects", "status"], ["name": project.name, "status": status])
+            await loadProjects()
+            show("\(project.name) is now \(status)")
+        }
+    }
+
+    // kind is projects or topics
+    func openInObsidian(_ kind: String, _ name: String) async {
+        await run { let _: Ok = try await API.post(["api", kind, "open-obsidian"], ["name": name]) }
     }
 
     func person(_ id: String?) -> Person? { people.first { $0.personId == id } }

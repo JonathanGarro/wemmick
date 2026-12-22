@@ -154,6 +154,20 @@ struct Project: Codable, Hashable {
     let status: String?
     // an active status in the project index, so it's offered first
     let active: Bool?
+    // whether it has a note in the project index. only the projects page is told
+    var note: Bool?
+}
+
+struct ProjectIndex: Codable {
+    let projects: [Project]
+    // the statuses to pick from
+    let statuses: [String]
+}
+
+// a topic note, with the meetings whose note lists it
+struct Topic: Codable, Hashable {
+    let name: String
+    let meetings: [String]
 }
 
 struct Lookups: Codable {
@@ -327,6 +341,8 @@ struct SettingsState: Codable {
     // nil from an older server
     let topicsDir: String?
     let topicsDirSource: String?
+    // the note new projects start from, nil for a plain one
+    let projectTemplate: String?
     let noteTemplate: String
     // your name, and whether it was set here ("settings") or in .env
     let owner: String?
@@ -408,6 +424,8 @@ struct SettingsChange: Encodable {
     var peopleDir: String?
     var projectIndexDir: String?
     var topicsDir: String?
+    // "" goes back to a plain note
+    var projectTemplate: String?
     // an empty list reads projects from every things area
     var thingsAreas: [String]?
     var noteTemplate: String?

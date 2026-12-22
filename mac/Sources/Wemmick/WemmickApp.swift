@@ -73,11 +73,13 @@ struct WemmickApp: App {
                     .keyboardShortcut("r")
             }
             CommandMenu("Go") {
-                // numbered from every page, so a hidden plaud page leaves the others' keys as they were
-                ForEach(Array(Place.allCases.enumerated()), id: \.offset) { i, place in
+                // in the sidebar's order, numbered from every page, so a hidden page leaves the others'
+                // keys as they were. the tenth is 0
+                ForEach(Place.meetings + Place.library, id: \.self) { place in
+                    let i = Place.allCases.firstIndex(of: place) ?? 0
                     if store.shows(place, plaudEnabled: plaudEnabled) {
                         Button(place.rawValue) { store.section = place }
-                            .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                            .keyboardShortcut(KeyEquivalent(Character("\((i + 1) % 10)")))
                     }
                 }
             }

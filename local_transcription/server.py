@@ -19,6 +19,7 @@ import traceback
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 import numpy as np
@@ -29,7 +30,7 @@ from pydantic import BaseModel
 
 from local_transcription import (ask, asr, audio, directory, embed, files, hf, keychain, library, notes, paths,
                                  pipeline, plaud, projects, render, settings, templates, things, todoist, todos, topics,
-                                 vocab)
+                                 vaultnotes, vocab)
 
 # config
 DATA_DIR = paths.DATA_DIR
@@ -537,6 +538,8 @@ class SettingsRequest(BaseModel):
     people_dir: str | None = None
     project_index_dir: str | None = None
     topics_dir: str | None = None
+    # "" goes back to a plain note
+    project_template: str | None = None
     note_template: str | None = None
     # "" clears your name, going back to .env
     owner: str | None = None
@@ -605,6 +608,11 @@ class TemplateRequest(BaseModel):
 
 class TopicsRequest(BaseModel):
     names: list[str]
+
+
+class ProjectRequest(BaseModel):
+    name: str
+    status: str = projects.STATUSES[0]
 
 
 class SendRequest(BaseModel):
@@ -903,7 +911,7 @@ def create_app():
             settings.save(accent=request.accent, claude_model=request.claude_model, todo_app=request.todo_app,
                           meeting_notes_dir=request.meeting_notes_dir,
                           people_dir=request.people_dir, project_index_dir=request.project_index_dir,
-                          topics_dir=request.topics_dir,
+                          topics_dir=request.topics_dir, project_template=request.project_template,
                           note_template=request.note_template, owner=request.owner,
                           mic_channel=request.mic_channel, summary_backend=request.summary_backend,
                           local_model=request.local_model, setup_done=request.setup_done, things_areas=request.things_areas)
@@ -1717,6 +1725,52 @@ def create_app():
             return {"topics": pipeline.set_topics(_meeting_dir(meeting_id), request.names)}
         except ValueError as err:
             raise HTTPException(400, str(err))
+
+    def _obsidian(path):
+        # obsidian finds the vault from the file's path
+        subprocess.run(["/usr/bin/open", f"obsidian://open?path={quote(str(path), safe='')}"], check=False,
+                       env=_plain_env())
+
+    @app.get("/api/projects")
+    def project_list():
+        """every project, whether it has a note, and the statuses to pick from."""
+        noted = {vaultnotes.key(p["name"]) for p in projects.index_projects()}
+        return {"projects": [{**p, "note": vaultnotes.key(p["name"]) in noted} for p in projects.all_projects()],
+                "statuses": projects.statuses()}
+
+    @app.post("/api/projects")
+    def new_project(request: ProjectRequest):
+        try:
+            return {"name": projects.create(request.name, request.status)}
+        except (ValueError, OSError) as err:
+            raise HTTPException(400, str(err))
+
+    @app.post("/api/projects/status")
+    def project_status(request: ProjectRequest):
+        try:
+            projects.set_status(request.name, request.status)
+        except (ValueError, OSError) as err:
+            raise HTTPException(400, str(err))
+        return {"ok": True}
+
+    @app.get("/api/topics")
+    def topic_list():
+        return topics.with_meetings()
+
+    @app.post("/api/topics")
+    def new_topic(request: NameRequest):
+        try:
+            return {"name": topics.create(request.name)}
+        except (ValueError, OSError) as err:
+            raise HTTPException(400, str(err))
+
+    @app.post("/api/{kind}/open-obsidian")
+    def open_index_note(kind: Literal["projects", "topics"], request: NameRequest):
+        path = vaultnotes.find(projects.index_dir() if kind == "projects" else topics.folder(), request.name)
+        if not path:
+            raise HTTPException(404, f"{request.name} has no note in Obsidian")
+        _obsidian(path)
+        return {"ok": True}
 
     def todo_state():
         """which to-do app is chosen, and whether claude can find to-dos."""

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(Store.self) private var store
@@ -368,6 +369,9 @@ struct SettingsView: View {
                       purpose: "Optional. One note per project, offered when filing a meeting, with active ones first.") {
                 SettingsChange(projectIndexDir: $0)
             }
+            if s.projectIndexDir != nil {
+                projectTemplateRow(s.projectTemplate, near: s.projectIndexDir)
+            }
             folderRow("Topics folder", path: s.topicsDir, source: s.topicsDirSource,
                       purpose: "Optional. One note per topic. Topics are suggested for each new note, for you to check.") {
                 SettingsChange(topicsDir: $0)
@@ -597,6 +601,39 @@ struct SettingsView: View {
     }
 
     // a folder in the vault, picked in an open panel. one chosen here wins over .env
+    private func projectTemplateRow(_ path: String?, near folder: String?) -> some View {
+        LabeledContent {
+            HStack {
+                if path != nil {
+                    Button("Reset") { Task { await save(SettingsChange(projectTemplate: "")) } }
+                        .help("Go back to a plain note")
+                }
+                Button("Choose…") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+                    panel.prompt = "Choose"
+                    panel.message = "The note new projects start from"
+                    if let start = path ?? folder {
+                        panel.directoryURL = URL(fileURLWithPath: start).deletingLastPathComponent()
+                    }
+                    if panel.runModal() == .OK, let url = panel.url {
+                        Task { await save(SettingsChange(projectTemplate: url.path)) }
+                    }
+                }
+            }
+        } label: {
+            Text("Project template")
+            if let path {
+                Text(path)
+                    .truncationMode(.middle)
+                    .lineLimit(1)
+                    .help(path)
+            }
+            Text(path == nil ? "Optional. The note that New Project starts from. A plain one is used until you choose."
+                 : "The note that New Project starts from, with its name, start date and status filled in.")
+        }
+    }
+
     private func folderRow(_ title: String, path: String?, source: String?, purpose: String,
                            change: @escaping (String) -> SettingsChange) -> some View {
         LabeledContent {

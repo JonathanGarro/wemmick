@@ -8,10 +8,11 @@ a list of links under topics:, whatever template the note uses.
 
 import json
 import re
+from pathlib import Path
 
 import yaml
 
-from local_transcription import projects, settings, templates
+from local_transcription import library, paths, projects, settings, templates, vaultnotes
 
 # config
 PROPERTY = "topics"
@@ -64,13 +65,18 @@ def enabled():
     return folder() is not None
 
 
-def choices():
-    """the topic names to pick from, a to z. empty when there's no folder."""
+def _notes():
+    """every note in the folder, and the ones marked as topics."""
     where = folder()
     if not where or not where.is_dir():
-        return []
+        return [], []
     notes = [p for p in where.glob("*.md") if not p.name.startswith(".")]
-    marked = [p for p in notes if (projects._field(p, TYPE_KEY) or "").lower() == TOPIC_TYPE]
+    return notes, [p for p in notes if (projects._field(p, TYPE_KEY) or "").lower() == TOPIC_TYPE]
+
+
+def choices():
+    """the topic names to pick from, a to z. empty when there's no folder."""
+    notes, marked = _notes()
     return sorted((p.stem for p in marked or notes), key=str.lower)
 
 
@@ -118,3 +124,36 @@ def write(text, names):
         at = after[1] if after else end
         span = (at, at)
     return "\n".join(rows[:span[0]] + lines + rows[span[1]:])
+
+
+def with_meetings():
+    """[{name, meetings}] for every topic, with the ids of the meetings whose note has it. a
+    sent note is read from the vault, where its topics may have changed since."""
+    found = {vaultnotes.key(name): {"name": name, "meetings": []} for name in choices()}
+    if not found:
+        return []
+    for row in library.meetings().to_dict("records"):
+        sent = row.get("sent_path")
+        places = ([Path(sent)] if isinstance(sent, str) and sent else []) + [paths.OUTPUT_DIR / row["meeting_id"] / "note.md"]
+        note = next((p for p in places if p.is_file()), None)
+        if not note:
+            continue
+        for name in in_note(note.read_text(encoding="utf-8", errors="replace")):
+            if vaultnotes.key(name) in found:
+                found[vaultnotes.key(name)]["meetings"].append(row["meeting_id"])
+    return list(found.values())
+
+
+def create(name):
+    """make a topic's note, laid out like the others in the folder. returns its name."""
+    where = folder()
+    if not where or not where.is_dir():
+        raise ValueError("choose your topics folder in Settings")
+    name = vaultnotes.clean_name(name)
+    notes, marked = _notes()
+    # in a folder that doesn't mark its topics, one marked note would hide all the others
+    head = "---\ntype: Topic\n---\n" if marked or not notes else ""
+    # a base in the folder is the table the topic notes show their meetings with
+    bases = [p for p in where.glob("*.base") if not p.name.startswith(".")]
+    table = f"\n![[{bases[0].name}]]\n" if len(bases) == 1 else ""
+    return vaultnotes.create(where, name, f"{head}# {name}\n{table}").stem

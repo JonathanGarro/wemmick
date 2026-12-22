@@ -38,7 +38,7 @@ LOCAL_MODELS = {
 }
 # what setup asks for, which resetting it forgets
 SETUP_KEYS = ["owner", "summary_backend", "local_model", "mic_channel", "meeting_notes_dir", "people_dir", "project_index_dir",
-              "topics_dir", "todo_app", "note_template", "things_areas"]
+              "topics_dir", "project_template", "todo_app", "note_template", "things_areas"]
 # obsidian folders chosen on the settings page, which win over the same names in .env
 FOLDERS = {"meeting_notes_dir": "MEETING_NOTES_DIR", "people_dir": "PEOPLE_DIR", "project_index_dir": "PROJECT_INDEX_DIR",
            "topics_dir": "TOPICS_DIR"}
@@ -90,6 +90,8 @@ def load():
             "claude_model": saved.get("claude_model") if saved.get("claude_model") in MODELS else None,
             "todo_app": saved.get("todo_app") if saved.get("todo_app") in TODO_APPS else default_app,
             **{key: saved.get(key) or None for key in FOLDERS},
+            # the note new projects start from, or None for a plain one
+            "project_template": saved.get("project_template") or None,
             # a template of your own that was deleted falls back to the standard one
             "note_template": saved.get("note_template") if saved.get("note_template") in templates.names()
             else templates.DEFAULT,
@@ -133,6 +135,11 @@ def _save(changes):
         changes["owner"] = changes["owner"].strip()
     if changes.get("note_template") is not None and changes["note_template"] not in templates.names():
         raise ValueError(f"there's no note template named {changes['note_template']}")
+    if changes.get("project_template"):
+        path = Path(changes["project_template"]).expanduser()
+        if not path.is_file() or path.suffix.lower() != ".md":
+            raise ValueError("choose a Markdown note for the project template")
+        changes["project_template"] = str(path)
     for key in FOLDERS:
         # "" clears a folder, which falls back to .env
         if changes.get(key):
@@ -156,6 +163,12 @@ def folder(key):
     if not chosen:
         return None, None
     return Path(chosen).expanduser(), "settings" if load()[key] else "env"
+
+
+def project_template():
+    """the note new projects start from, or None for a plain one, also when it's gone."""
+    chosen = load()["project_template"]
+    return Path(chosen) if chosen and Path(chosen).is_file() else None
 
 
 def owner():

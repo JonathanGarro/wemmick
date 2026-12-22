@@ -25,6 +25,8 @@ struct ContentView: View {
                 } content: {
                     switch store.section {
                     case .people: PeopleList()
+                    case .projects: ProjectList()
+                    case .topics: TopicList()
                     case .ask: ConversationList()
                     case .plaud: PlaudList()
                     default: MeetingList()
@@ -41,6 +43,18 @@ struct ContentView: View {
                                 .id(id)
                         } else {
                             ContentUnavailableView("No Person Selected", systemImage: "person.2")
+                        }
+                    } else if store.section == .projects {
+                        if let project = store.project(store.projectSelection) {
+                            ProjectView(project: project).id(project.name)
+                        } else {
+                            ContentUnavailableView("No Project Selected", systemImage: "folder")
+                        }
+                    } else if store.section == .topics {
+                        if let topic = store.topic(store.topicSelection) {
+                            TopicView(topic: topic).id(topic.name)
+                        } else {
+                            ContentUnavailableView("No Topic Selected", systemImage: "tag")
                         }
                     } else if store.picked.count > 1 {
                         PickedView()
@@ -141,7 +155,7 @@ struct Sidebar: View {
                 }
             }
             SwiftUI.Section("Library") {
-                ForEach(Place.library, id: \.self) { place in
+                ForEach(Place.library.filter { store.shows($0, plaudEnabled: plaudEnabled) }, id: \.self) { place in
                     Label(place.rawValue, systemImage: place.icon)
                         .labelStyle(SidebarLabel())
                         .tag(place)
