@@ -28,7 +28,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from local_transcription import (ask, asr, audio, directory, embed, files, hf, keychain, library, notes, paths,
-                                 pipeline, plaud, projects, render, settings, templates, things, todoist, todos, vocab)
+                                 pipeline, plaud, projects, render, settings, templates, things, todoist, todos, topics,
+                                 vocab)
 
 # config
 DATA_DIR = paths.DATA_DIR
@@ -535,6 +536,7 @@ class SettingsRequest(BaseModel):
     meeting_notes_dir: str | None = None
     people_dir: str | None = None
     project_index_dir: str | None = None
+    topics_dir: str | None = None
     note_template: str | None = None
     # "" clears your name, going back to .env
     owner: str | None = None
@@ -599,6 +601,10 @@ class NoteRequest(BaseModel):
 
 class TemplateRequest(BaseModel):
     text: str
+
+
+class TopicsRequest(BaseModel):
+    names: list[str]
 
 
 class SendRequest(BaseModel):
@@ -897,6 +903,7 @@ def create_app():
             settings.save(accent=request.accent, claude_model=request.claude_model, todo_app=request.todo_app,
                           meeting_notes_dir=request.meeting_notes_dir,
                           people_dir=request.people_dir, project_index_dir=request.project_index_dir,
+                          topics_dir=request.topics_dir,
                           note_template=request.note_template, owner=request.owner,
                           mic_channel=request.mic_channel, summary_backend=request.summary_backend,
                           local_model=request.local_model, setup_done=request.setup_done, things_areas=request.things_areas)
@@ -1487,6 +1494,7 @@ def create_app():
         info = json.loads(summary.read_text()) if summary.exists() else {}
         return {"exists": path.exists(), "markdown": path.read_text() if path.exists() else "",
                 "path": str(path), "project": library.meeting_project(meeting_id),
+                "topics": topics.in_note(path.read_text()) if path.exists() else [],
                 "backend": info.get("backend"), "model": info.get("model"), "created": info.get("created"),
                 "template": (info.get("template") or templates.DEFAULT) if info else None,
                 "edited": info.get("edited"), "sent_path": library.meeting_sent_path(meeting_id),
@@ -1703,6 +1711,13 @@ def create_app():
         pipeline.set_project(_meeting_dir(meeting_id), request.name)
         return {"project": library.meeting_project(meeting_id)}
 
+    @app.post("/api/meetings/{meeting_id}/topics")
+    def set_topics(meeting_id: str, request: TopicsRequest):
+        try:
+            return {"topics": pipeline.set_topics(_meeting_dir(meeting_id), request.names)}
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+
     def todo_state():
         """which to-do app is chosen, and whether claude can find to-dos."""
         return {"todo_app": todos.current(), "todo_app_name": todos.name(),
@@ -1711,6 +1726,8 @@ def create_app():
     @app.get("/api/lookups")
     def lookups():
         return {"teams": directory.lookup_names("teams"), "organizations": directory.lookup_names("organizations"),
+                # None when there's no topics folder, which hides them
+                "topics": topics.choices() if topics.enabled() else None,
                 "projects": projects.all_projects(), "default_backend": notes.default_backend(),
                 "claude_ready": bool(os.environ.get("ANTHROPIC_API_KEY")), **todo_state(),
                 "templates": templates.names(), "note_template": settings.load()["note_template"]}

@@ -368,6 +368,10 @@ struct SettingsView: View {
                       purpose: "Optional. One note per project, offered when filing a meeting, with active ones first.") {
                 SettingsChange(projectIndexDir: $0)
             }
+            folderRow("Topics folder", path: s.topicsDir, source: s.topicsDirSource,
+                      purpose: "Optional. One note per topic. Topics are suggested for each new note, for you to check.") {
+                SettingsChange(topicsDir: $0)
+            }
             Toggle(isOn: $openAfterSend) {
                 Text("Open notes in Obsidian after sending")
                 Text("Shows the note in Obsidian as soon as it's sent.")

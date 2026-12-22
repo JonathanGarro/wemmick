@@ -19,7 +19,7 @@ import re
 import sys
 from datetime import datetime
 
-from local_transcription import keychain, library, settings, templates, todos
+from local_transcription import keychain, library, settings, templates, todos, topics
 
 # config
 BACKENDS = ["local", "claude"]
@@ -180,9 +180,11 @@ def relevant_terms(terms, lines):
     return [t for t in terms if any(near(w) for w in re.findall(r"[a-z0-9']+", t.lower()))]
 
 
-def build_messages(lines, owner, meeting_date, attendees, terms, template=templates.STANDARD):
-    keys = "\n".join(f'"{part["key"]}": ' + SHAPES[part["kind"]].format(part["instructions"]).strip()
-                     for part in templates.sections(template))
+def build_messages(lines, owner, meeting_date, attendees, terms, template=templates.STANDARD,
+                   topic_names=()):
+    keys = "\n".join([f'"{part["key"]}": ' + SHAPES[part["kind"]].format(part["instructions"]).strip()
+                      for part in templates.sections(template)]
+                     + ([topics.prompt(topic_names)] if topic_names else []))
     system = INSTRUCTIONS.format(keys=keys)
     header = [f"Meeting date: {meeting_date}", f"Attendees: {', '.join(attendees)}",
               f"These notes are written for {owner}."]
@@ -244,13 +246,14 @@ def run_claude(system, user, progress=None):
 
 
 def summarize(lines, owner, meeting_date, attendees, terms, backend="local", progress=None,
-              template_name=templates.DEFAULT):
+              template_name=templates.DEFAULT, topic_names=()):
     """ask the chosen model for the note sections, in the named template. returns the summary
-    dict, with the written parts under sections and the template it was written with."""
+    dict, with the written parts under sections and the template it was written with, and
+    under topics the ones it chose from topic_names, when there are any to choose from."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
     template = templates.text(template_name)
-    system, user = build_messages(lines, owner, meeting_date, attendees, terms, template)
+    system, user = build_messages(lines, owner, meeting_date, attendees, terms, template, topic_names)
     runner = run_local if backend == "local" else run_claude
     text, model_name = runner(system, user, progress)
     try:
@@ -264,6 +267,8 @@ def summarize(lines, owner, meeting_date, attendees, terms, backend="local", pro
         text, model_name = runner(system, user + "\n\nReply with valid JSON only.", progress)
         raw = parse_json(text)
     summary = {"sections": clean_summary(raw, template), "template": template_name}
+    if topic_names:
+        summary["topics"] = topics.pick(raw.get(topics.MODEL_KEY), topic_names)
     if template_name not in templates.BUILT_IN:
         # a copy of your own template, so editing or deleting it later leaves this note as it is
         summary["template_text"] = template

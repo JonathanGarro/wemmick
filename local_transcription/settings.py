@@ -38,9 +38,10 @@ LOCAL_MODELS = {
 }
 # what setup asks for, which resetting it forgets
 SETUP_KEYS = ["owner", "summary_backend", "local_model", "mic_channel", "meeting_notes_dir", "people_dir", "project_index_dir",
-              "todo_app", "note_template", "things_areas"]
+              "topics_dir", "todo_app", "note_template", "things_areas"]
 # obsidian folders chosen on the settings page, which win over the same names in .env
-FOLDERS = {"meeting_notes_dir": "MEETING_NOTES_DIR", "people_dir": "PEOPLE_DIR", "project_index_dir": "PROJECT_INDEX_DIR"}
+FOLDERS = {"meeting_notes_dir": "MEETING_NOTES_DIR", "people_dir": "PEOPLE_DIR", "project_index_dir": "PROJECT_INDEX_DIR",
+           "topics_dir": "TOPICS_DIR"}
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 # dollars per million tokens. writing to the cache costs a quarter more than plain input
 MODELS = {

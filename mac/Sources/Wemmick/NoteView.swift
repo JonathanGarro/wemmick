@@ -177,9 +177,16 @@ struct NoteView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.vertical, 8)
+            .padding(.top, 8)
+            .padding(.bottom, lookups?.topics == nil ? 8 : 4)
             .modifier(NoteColumn(scrolls: false))
             .background(.bar)
+            if let choices = lookups?.topics {
+                topicsRow(choices)
+                    .padding(.bottom, 8)
+                    .modifier(NoteColumn(scrolls: false))
+                    .background(.bar)
+            }
             Divider()
             switch mode {
             case .preview:
@@ -483,6 +490,42 @@ struct NoteView: View {
         }
     }
 
+    // the note's topics as pills, with a menu to add more. the first ones are the model's suggestions
+    private func topicsRow(_ choices: [String]) -> some View {
+        let chosen = note?.topics ?? []
+        return FlowLayout(spacing: 6, trailing: false) {
+            ForEach(chosen, id: \.self) { topic in
+                HStack(spacing: 5) {
+                    Label(topic, systemImage: "tag").lineLimit(1)
+                    Button { Task { await setTopics(chosen.filter { $0 != topic }) } } label: {
+                        Label("Remove \(topic)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Remove this topic")
+                }
+                .font(.callout)
+                .foregroundStyle(store.accentColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(store.accentColor.opacity(0.15), in: Capsule())
+            }
+            Menu {
+                ForEach(choices.filter { !chosen.contains($0) }, id: \.self) { topic in
+                    Button(topic) { Task { await setTopics(chosen + [topic]) } }
+                }
+            } label: {
+                Label(chosen.isEmpty ? "Add Topic" : "Add", systemImage: "plus")
+            }
+            .menuStyle(.button)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(choices.allSatisfy { chosen.contains($0) })
+            .help("File this note under a topic from your topics folder")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var matchingProjects: [Project] {
         let all = lookups?.projects ?? []
         let typed = project.trimmingCharacters(in: .whitespaces)
@@ -575,6 +618,15 @@ struct NoteView: View {
             // the project is written into the note's frontmatter
             await load(replaceText: true)
             await store.refresh()
+        }
+    }
+
+    private func setTopics(_ names: [String]) async {
+        // typing not saved yet goes first, since the topics are written into the note's frontmatter
+        await flush()
+        await store.run {
+            let _: [String: [String]] = try await API.post(API.meeting(meetingId, "topics"), ["names": names])
+            await load(replaceText: true)
         }
     }
 

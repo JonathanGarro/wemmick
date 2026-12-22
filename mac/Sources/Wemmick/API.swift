@@ -120,6 +120,8 @@ struct Note: Codable {
     let exists: Bool
     let markdown: String
     let path: String
+    // topic notes the meeting is filed under, nil from an older server
+    let topics: [String]?
     let project: String?
     let backend: String?
     let model: String?
@@ -156,6 +158,8 @@ struct Project: Codable, Hashable {
 
 struct Lookups: Codable {
     let projects: [Project]
+    // names from the topics folder, nil when none is chosen, which hides topics
+    let topics: [String]?
     let organizations: [String]?
     let teams: [String]?
     let defaultBackend: String?
@@ -320,6 +324,9 @@ struct SettingsState: Codable {
     let peopleDirSource: String?
     let projectIndexDir: String?
     let projectIndexDirSource: String?
+    // nil from an older server
+    let topicsDir: String?
+    let topicsDirSource: String?
     let noteTemplate: String
     // your name, and whether it was set here ("settings") or in .env
     let owner: String?
@@ -400,6 +407,7 @@ struct SettingsChange: Encodable {
     var meetingNotesDir: String?
     var peopleDir: String?
     var projectIndexDir: String?
+    var topicsDir: String?
     // an empty list reads projects from every things area
     var thingsAreas: [String]?
     var noteTemplate: String?

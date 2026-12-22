@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote
 import numpy as np
 import pandas as pd
 
-from local_transcription import asr, audio, diarize, echo, embed, match, library, merge, notes, paths, render, settings, templates, vocab
+from local_transcription import asr, audio, diarize, echo, embed, match, library, merge, notes, paths, render, settings, templates, topics, vocab
 from local_transcription.files import atomic_write_bytes, atomic_write_text, meeting_lock
 
 # config
@@ -627,8 +627,10 @@ def render_note_file(out_dir, meta, segments, speakers):
 def generated_note(out_dir, meta, segments, speakers, summary):
     """the note as the app writes it, from the saved summary and current names."""
     title, date = meeting_title(meta)
-    return notes.render_note(summary, date, title, segments, link_people(speakers), summary.get("owner_id"),
+    text = notes.render_note(summary, date, title, segments, link_people(speakers), summary.get("owner_id"),
                              library.meeting_project(out_dir.name), transcript_link(out_dir))
+    # notes from before there was a topics folder have no topics to write
+    return topics.write(text, summary["topics"]) if "topics" in summary else text
 
 
 def meeting_title(meta):
@@ -1150,18 +1152,24 @@ def write_note(out_dir, backend=None, project=None, owner=None, progress=print, 
     _log(progress, f"summarizing with the {backend} model")
     summary = notes.summarize(lines, owner, date, list(dict.fromkeys(attendees)), terms,
                               backend=backend, progress=progress,
-                              template_name=template or settings.load()["note_template"])
+                              template_name=template or settings.load()["note_template"],
+                              topic_names=topics.choices())
     summary["owner_id"] = owner_id
     with meeting_lock(out_dir.name):
         old = out_dir / "note.json"
         if old.exists() and "things_items" not in summary:
             # to-dos already sent stay linked from the rewritten note
             try:
-                sent = json.loads(old.read_text()).get("things_items")
+                before = json.loads(old.read_text())
             except (OSError, ValueError):
-                sent = None
-            if sent:
-                summary["things_items"] = sent
+                before = {}
+            if before.get("things_items"):
+                summary["things_items"] = before["things_items"]
+            # so do topics you chose, in the app or by editing the note here or in obsidian
+            note_path = out_dir / "note.md"
+            current = topics.in_note(note_path.read_text()) if note_path.exists() else []
+            if before.get("topics_picked") or ("topics" in summary and current != before.get("topics", [])):
+                summary.update(topics=current, topics_picked=True)
         _write_json(out_dir / "note.json", summary)
         (out_dir / ORIGINAL_NOTE).unlink(missing_ok=True)
         if project is not None:
@@ -1178,6 +1186,28 @@ def set_project(out_dir, project):
     library.set_meeting_project(out_dir.name, project)
     meta, segments, speakers, _ = load_run(out_dir)
     return render_note_file(out_dir, meta, segments, speakers)
+
+
+@_locked
+def set_topics(out_dir, names):
+    """set a note's topics to names, each a choice from the topics folder or already on the
+    note, and refresh the note. returns them."""
+    out_dir = Path(out_dir)
+    path, note_path = out_dir / "note.json", out_dir / "note.md"
+    if not path.exists() or not note_path.exists():
+        raise ValueError("this meeting has no note yet")
+    text = note_path.read_text()
+    known = {n.lower(): n for n in topics.choices() + topics.in_note(text)}
+    unknown = [n for n in names if n.strip().lower() not in known]
+    if unknown:
+        raise ValueError(f"there's no topic named {unknown[0]}")
+    chosen = list(dict.fromkeys(known[n.strip().lower()] for n in names))
+    summary = json.loads(path.read_text())
+    summary.update(topics=chosen, topics_picked=True)
+    _write_json(path, summary)
+    # only the topics change, so hand edits stay
+    atomic_write_text(note_path, topics.write(text, chosen))
+    return chosen
 
 
 def rerender_people(person_ids):
