@@ -194,6 +194,19 @@ private struct SidebarToggle: ToolbarContent {
     }
 }
 
+// the material macos draws behind the whole window. it takes a tint from the wallpaper, which
+// windowBackgroundColor on its own doesn't, so a flat fill of that shows as a different grey
+private struct WindowBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .contentBackground
+        view.blendingMode = .withinWindow
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 // a raised panel floating on the window, with the window's color around it
 struct Sidebar: View {
     @Environment(Store.self) private var store
@@ -225,6 +238,9 @@ struct Sidebar: View {
             }
             .padding(10)
         }
+        // keeps the scroll view from reaching under the toolbar, where macos blurs whatever is behind
+        // it, including the panel's top edge and corners. scrollEdgeEffectHidden doesn't stop that
+        .padding(.top, 1)
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
         .background {
@@ -234,7 +250,7 @@ struct Sidebar: View {
                 .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
                 .padding(8)
                 // over the column's own glass, which is a different grey from the window
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(WindowBackground())
                 .ignoresSafeArea()
         }
     }
