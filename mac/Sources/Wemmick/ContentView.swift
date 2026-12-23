@@ -131,6 +131,7 @@ struct ContentView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
         .navigationTitle("")
         .frame(minWidth: 820, minHeight: 560)
+        .onAppear { WindowTweaks.install() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { store.windowWidth = $0 }
     }
 
@@ -176,7 +177,7 @@ struct ContentView: View {
     }
 }
 
-// hides and shows the sidebar. small enough to clear the panel's edge, which the system's own isn't
+// hides and shows the sidebar, beside the window's buttons and level with them, as in screenbook
 private struct SidebarToggle: ToolbarContent {
     @Binding var columns: NavigationSplitViewVisibility
     let hidden: NavigationSplitViewVisibility
@@ -185,11 +186,10 @@ private struct SidebarToggle: ToolbarContent {
         ToolbarItem(placement: columns == hidden ? .navigation : .automatic) {
             Button { withAnimation { columns = columns == hidden ? .all : hidden } } label: {
                 Image(systemName: "sidebar.left")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Theme.track))
-                    .contentShape(Circle())
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 24)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .help(columns == hidden ? "Show the sidebar" : "Hide the sidebar")
@@ -204,8 +204,8 @@ private struct SidebarToggle: ToolbarContent {
 private struct WindowBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .contentBackground
-        view.blendingMode = .withinWindow
+        view.material = .windowBackground
+        view.blendingMode = .behindWindow
         return view
     }
 
@@ -254,7 +254,7 @@ struct Sidebar: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.panelEdge))
                 .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
                 .padding(8)
-                // over the column's own glass, which is a different grey from the window
+                // over the column's own material, which is a different grey from the window
                 .background(WindowBackground())
                 .ignoresSafeArea()
         }
@@ -395,8 +395,8 @@ struct RecordingToolbar: ToolbarContent {
             SquircleButton("plus", help: "Import a recording to transcribe (⌘O)", fill: Theme.accentFill) { store.importing = true }
                 // as far from the window's right edge as from its top, 11 points. the leading
                 // padding keeps its gap from the record button
-                .padding(.leading, 3)
-                .padding(.trailing, 7)
+                .padding(.leading, 6)
+                .padding(.trailing, 3)
         }
         .bare()
     }

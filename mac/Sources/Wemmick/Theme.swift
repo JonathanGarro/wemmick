@@ -227,7 +227,7 @@ struct ListHeader<Trailing: View>: View {
                     HStack(spacing: 8) { trailing }
                         // ends level with the search field below
                         .padding(.leading, 3)
-                        .padding(.trailing, 6)
+                        .padding(.trailing, 2)
                 }
                 .bare()
             }
