@@ -547,6 +547,7 @@ class SettingsRequest(BaseModel):
     # "large" or "small"
     local_model: str | None = None
     setup_done: bool | None = None
+    link_mentions: bool | None = None
     # an empty list reads projects from every things area
     things_areas: list[str] | None = None
 
@@ -607,6 +608,17 @@ class TemplateRequest(BaseModel):
 
 class TopicsRequest(BaseModel):
     names: list[str]
+
+
+class PersonLink(BaseModel):
+    # as the note says it, and the full name of who it is
+    text: str
+    name: str
+
+
+class MentionsRequest(BaseModel):
+    link: list[PersonLink] = []
+    dismiss: list[str] = []
 
 
 class ProjectRequest(BaseModel):
@@ -736,7 +748,7 @@ def create_app():
                 **folder_state(), "owner": settings.owner(),
                 "owner_source": "settings" if settings.load()["owner"] else "env" if settings.owner() else None,
                 "mic_channel": settings.mic_channel(), "summary_backend": settings.summary_backend(),
-                "local_model": settings.local_model(),
+                "local_model": settings.local_model(), "link_mentions": settings.load()["link_mentions"],
                 "local_models": [{"id": k, **{f: v[f] for f in ("label", "detail", "memory_gb")}}
                                  for k, v in settings.LOCAL_MODELS.items()],
                 "memory_gb": round(settings.memory_gb()), "setup_needed": settings.setup_needed(), "people": sorted(set(library.person_names().values())),
@@ -914,7 +926,8 @@ def create_app():
                           topics_dir=request.topics_dir, project_template=request.project_template,
                           note_template=request.note_template, owner=request.owner,
                           mic_channel=request.mic_channel, summary_backend=request.summary_backend,
-                          local_model=request.local_model, setup_done=request.setup_done, things_areas=request.things_areas)
+                          local_model=request.local_model, setup_done=request.setup_done, things_areas=request.things_areas,
+                          link_mentions=request.link_mentions)
             if request.things_areas is not None:
                 # the project menu follows a new choice of areas at once
                 things.clear_cache()
@@ -1503,6 +1516,7 @@ def create_app():
         return {"exists": path.exists(), "markdown": path.read_text() if path.exists() else "",
                 "path": str(path), "project": library.meeting_project(meeting_id),
                 "topics": topics.in_note(path.read_text()) if path.exists() else [],
+                "mentions": [] if running else pipeline.mentioned_people(out_dir),
                 "backend": info.get("backend"), "model": info.get("model"), "created": info.get("created"),
                 "template": (info.get("template") or templates.DEFAULT) if info else None,
                 "edited": info.get("edited"), "sent_path": library.meeting_sent_path(meeting_id),
@@ -1725,6 +1739,14 @@ def create_app():
             return {"topics": pipeline.set_topics(_meeting_dir(meeting_id), request.names)}
         except ValueError as err:
             raise HTTPException(400, str(err))
+
+    @app.post("/api/meetings/{meeting_id}/mentions")
+    def answer_mentions(meeting_id: str, request: MentionsRequest):
+        try:
+            pipeline.answer_mentions(_meeting_dir(meeting_id), [(p.text, p.name) for p in request.link], request.dismiss)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        return {"ok": True}
 
     def _obsidian(path):
         # obsidian finds the vault from the file's path

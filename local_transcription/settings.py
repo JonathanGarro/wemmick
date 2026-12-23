@@ -99,6 +99,8 @@ def load():
             "summary_backend": saved.get("summary_backend") if saved.get("summary_backend") in SUMMARY_BACKENDS
             else None,
             "local_model": saved.get("local_model") if saved.get("local_model") in LOCAL_MODELS else None,
+            # people linked in a note's text, and the ones only talked about offered
+            "link_mentions": saved.get("link_mentions") is True,
             "setup_done": bool(saved.get("setup_done")),
             "setup_reset": bool(saved.get("setup_reset")),
             # things areas to read projects from. an empty list is every area, None falls back to .env
@@ -170,6 +172,11 @@ def project_template():
 def owner():
     """your name, from settings, else MIC_OWNER in .env, or None before it's set."""
     return load()["owner"] or os.environ.get("MIC_OWNER", "").strip() or None
+
+
+def link_mentions():
+    """whether people are linked in the text of notes, which only obsidian can follow."""
+    return load()["link_mentions"] and folder("meeting_notes_dir")[0] is not None
 
 
 def mic_channel():

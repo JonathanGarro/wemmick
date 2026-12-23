@@ -185,6 +185,11 @@ struct NoteView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if let choices = lookups?.topics { topicsRow(choices) }
+                if let mentions = note?.mentions, !mentions.isEmpty {
+                    MentionsRow(mentions: mentions) { link, dismiss in await answer(link: link, dismiss: dismiss) }
+                        // a different note's row starts folded
+                        .id(meetingId)
+                }
             }
             .padding(.bottom, 12)
             .modifier(NoteColumn(scrolls: false))
@@ -615,6 +620,15 @@ struct NoteView: View {
         }
     }
 
+    private func answer(link: [PersonLink], dismiss: [String]) async {
+        // typing not saved yet goes first, since the links are written into the note
+        await flush()
+        await store.run {
+            let _: Ok = try await API.post(API.meeting(meetingId, "mentions"), MentionAnswers(link: link, dismiss: dismiss))
+            await load(replaceText: true)
+        }
+    }
+
     private func write() async {
         await flush()
         let name = project.trimmingCharacters(in: .whitespaces)
@@ -701,6 +715,105 @@ struct NoteView: View {
         await store.run {
             let _: Note = try await API.post(API.meeting(meetingId, "note", "pull"))
             await load(replaceText: true)
+        }
+    }
+}
+
+struct PersonLink: Encodable {
+    let text: String
+    let name: String
+}
+
+private struct MentionAnswers: Encodable {
+    let link: [PersonLink]
+    let dismiss: [String]
+}
+
+// people the note talks about who may be someone you know, each to link or turn down. a first
+// name that fits several people has a menu to pick one. a long list starts with the first few
+private struct MentionsRow: View {
+    let mentions: [Mention]
+    let answer: ([PersonLink], [String]) async -> Void
+    @State private var showAll = false
+    // one answer at a time, so two clicks don't write the note at once
+    @State private var busy = false
+
+    private static let few = 3
+
+    var body: some View {
+        let shown = showAll ? mentions : Array(mentions.prefix(Self.few))
+        let certain = mentions.filter { $0.choices.count == 1 }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label("Link people mentioned?", systemImage: "person.crop.circle.badge.questionmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if mentions.count > 1 {
+                    if !certain.isEmpty {
+                        Button("Link \(certain.count == mentions.count ? "All" : "\(certain.count) Clear")") {
+                            send(link: certain.map { PersonLink(text: $0.text, name: $0.choices[0]) })
+                        }
+                        .buttonStyle(.pill)
+                        .help("Link everyone here who matches only one person")
+                    }
+                    Button("Reject All") { send(dismiss: mentions.map(\.text)) }
+                        .buttonStyle(.pill)
+                }
+            }
+            ForEach(shown, id: \.self) { row($0) }
+            if mentions.count > Self.few {
+                Button(showAll ? "Show Fewer" : "Show \(mentions.count - Self.few) More") { showAll.toggle() }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .disabled(busy)
+    }
+
+    private func row(_ m: Mention) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(m.choices.count > 1 ? "\(m.text): \(m.choices.count) people" : m.text == m.choices.first ? m.text : "\(m.text): \(m.choices.first ?? "")")
+                    .font(.system(size: 12, weight: .medium))
+                Text(m.context)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(m.context)
+            }
+            Spacer(minLength: 0)
+            if m.choices.count > 1 {
+                Menu("Link…") {
+                    ForEach(m.choices, id: \.self) { name in
+                        Button(name) { send(link: [PersonLink(text: m.text, name: name)]) }
+                    }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.pill)
+                .fixedSize()
+                .accessibilityLabel("Link \(m.text)")
+            } else if let name = m.choices.first {
+                Button("Link") { send(link: [PersonLink(text: m.text, name: name)]) }
+                    .buttonStyle(.pill)
+                    .accessibilityLabel("Link \(m.text) to \(name)")
+            }
+            Button("Reject") { send(dismiss: [m.text]) }
+                .buttonStyle(.pill)
+                .help("Don't ask about \(m.text) in this note again")
+                .accessibilityLabel("Reject \(m.text)")
+        }
+    }
+
+    private func send(link: [PersonLink] = [], dismiss: [String] = []) {
+        busy = true
+        Task {
+            await answer(link, dismiss)
+            busy = false
         }
     }
 }

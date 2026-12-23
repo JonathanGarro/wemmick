@@ -122,6 +122,8 @@ struct Note: Codable {
     let path: String
     // topic notes the meeting is filed under, nil from an older server
     let topics: [String]?
+    // people it talks about without a link, to approve or turn down. nil from an older server
+    let mentions: [Mention]?
     let project: String?
     let backend: String?
     let model: String?
@@ -136,6 +138,15 @@ struct Note: Codable {
     let job: Job?
     let todosSent: [SentTodo]?
     let todosChecked: String?
+}
+
+struct Mention: Codable, Hashable {
+    // as the note says it, such as a first name
+    let text: String
+    // the full names it may be, likeliest first
+    let choices: [String]
+    // the sentence it's in
+    let context: String
 }
 
 struct SentTodo: Codable, Hashable {
@@ -346,6 +357,8 @@ struct SettingsState: Codable {
     // the note new projects start from, nil for a plain one
     let projectTemplate: String?
     let noteTemplate: String
+    // whether people are linked in the text of notes, nil from an older server
+    let linkMentions: Bool?
     // your name, and whether it was set here ("settings") or in .env
     let owner: String?
     let ownerSource: String?
@@ -436,6 +449,7 @@ struct SettingsChange: Encodable {
     var summaryBackend: String?
     var localModel: String?
     var setupDone: Bool?
+    var linkMentions: Bool?
 }
 
 struct Count: Codable, Hashable {

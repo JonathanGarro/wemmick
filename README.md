@@ -76,7 +76,7 @@ Once sent, the Obsidian copy is the master copy. Opening a sent note in the app 
   - **You:** your name, which notes are written for and whose to-dos are found, and which channel is your mic in split call recordings
   - **To-dos:** the to-do app, its Todoist token or Things areas, and whether sending asks to find to-dos first (see below)
   - **Notes:** what writes them (the local model or Claude) and the note template (see [Note templates](#meeting-notes))
-  - **Obsidian:** the meeting notes, people, project index and topics folders, which win over the ones in `.env`, and opening a note in Obsidian as soon as it's sent
+  - **Obsidian:** the meeting notes, people, project index and topics folders, which win over the ones in `.env`, linking people in notes, and opening a note in Obsidian as soon as it's sent
   - **Plaud:** on or off, which hides the Plaud page, and signing in or out of your Plaud account, in the browser. Until the Plaud CLI is installed, how to install it waits under Using Plaud?
   - **Claude:** the Anthropic API key, the model, and usage
   - **Models:** whether Whisper, the speaker detection model and the notes model are downloaded, a Download button (the speaker model waits for a token), and the Hugging Face token
@@ -217,6 +217,8 @@ The built-in ones are read only. **Duplicate** one in Settings to make your own,
 Projects can come from an Obsidian project index, which is optional. Choose the folder with one note per project in Settings, under Obsidian (or set `PROJECT_INDEX_DIR` in `.env`). The app reads each note's `project status` (or `status`) and `things project` lines, and changing a status on the Projects page rewrites only that line. New Project starts from the Project template chosen in Settings, or a plain note: a blank `start` gets today's date, the status is filled in, and the first heading (or `{{title}}`) becomes the name. The picker lists active projects first (In-Progress, In progress, Active or Current, in any case), then everything else from A to Z, and you can search by typing. A name that isn't in the index is still accepted, and without an index the picker offers the projects typed into the app.
 
 Topics are optional too. Choose a folder with one note per topic in Settings, under Obsidian (or set `TOPICS_DIR` in `.env`), and the model that writes a note also suggests up to three topics from it, or none. They show under the project, where you remove or add them, and are written to the note's frontmatter as links under `topics`, whatever its template. Only the notes' names are used, and those go to Claude with the transcript when Claude writes the note. If some notes in the folder have `type: Topic`, only those are offered. Notes written before you chose a folder aren't changed, and topics you picked yourself stay when a note is rewritten.
+
+**Links to people** in a note's text are off until you switch on **Link people in notes** in Settings, under Obsidian. New notes then link the first mention of each speaker you've identified, as `[[Maya Chen|Maya]]`. People who are only talked about are matched by full name, first name or Obsidian alias to your library and people folder, and listed above the note with the sentence they're in, for you to link or reject. A first name that fits several people offers all of them, those on a team that was on the call first. First names that are also words or places, such as Will, May or Grant, are never linked without asking, and are only offered for people who were on the call. You aren't linked yourself. Matching happens on the Mac, without a model. Your answers are kept when a note is rewritten. Notes written before you switched it on don't change by themselves, but their speakers are offered too.
 - the transcript block is the confirmed transcript as `[Full Name] text` lines, never retyped by the model
 
 Obsidian is the source of truth for teams and organizations. Choose the folder with one note per person in Settings (or set `PEOPLE_DIR` in `.env`), named by their full name. The app reads the `teams` and `organizations` properties of a person's note each time a note or the People page needs them, so a change in Obsidian shows up on the next note. Saving them in the People page, or with the command below, writes those two properties back into the note and leaves the rest of it alone. Someone with no note yet gets one in the vault's Person layout. The pickers suggest the notes in the `Teams` and `Organizations` folders next to `PEOPLE_DIR`. The app matches a person to a note by name, so rename people in both places, renaming the note in Obsidian so its links follow.
@@ -294,8 +296,9 @@ local_transcription/   the server and its local api
                          the to-do app chosen in settings
   settings, paths, keychain, hf
                          settings, where the library lives, keys and tokens, and the models
-  obsidian, directory, projects, plaud, vocab
-                         the obsidian vault, people's notes, the project index, plaud, and vocabulary
+  obsidian, directory, mentions, projects, plaud, vocab
+                         the obsidian vault, people's notes, links to people in notes, the project index, plaud,
+                         and vocabulary
   server                 the api the mac app calls
 mac/                   the mac app, in swiftui
 scripts/               command line tools

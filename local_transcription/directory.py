@@ -98,6 +98,20 @@ def all_details():
     return _index()
 
 
+def everyone():
+    """[{"name", "aliases", "teams"}] for every note in the people folder."""
+    folder = people_dir()
+    if not folder or not folder.is_dir():
+        return []
+    found = []
+    for path in sorted(folder.glob("*.md")):
+        meta = _frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        aliases = meta.get("aliases") or meta.get("alias")
+        found.append({"name": unicodedata.normalize("NFC", path.stem), "aliases": _names(aliases),
+                      "teams": _names(meta.get("teams"))})
+    return found
+
+
 def save(name, teams=None, organizations=None):
     """write teams and organizations into a person's note. None leaves that one as it is."""
     folder = people_dir()

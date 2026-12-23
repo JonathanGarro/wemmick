@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote
 import numpy as np
 import pandas as pd
 
-from local_transcription import asr, audio, diarize, echo, embed, match, library, merge, notes, paths, render, settings, templates, topics, vocab
+from local_transcription import asr, audio, diarize, echo, embed, match, library, mentions, merge, notes, paths, render, settings, templates, topics, vocab
 from local_transcription.files import atomic_write_bytes, atomic_write_text, meeting_lock
 
 # config
@@ -629,8 +629,61 @@ def generated_note(out_dir, meta, segments, speakers, summary):
     title, date = meeting_title(meta)
     text = notes.render_note(summary, date, title, segments, link_people(speakers), summary.get("owner_id"),
                              library.meeting_project(out_dir.name), transcript_link(out_dir))
+    # only for notes written with the setting on, so older ones don't change by themselves
+    links = mentions.speaker_links(*_people_here(speakers, summary)) if summary.get("link_mentions") else []
+    text = mentions.link(text, links + _accepted_links(summary))
     # notes from before there was a topics folder have no topics to write
     return topics.write(text, summary["topics"]) if "topics" in summary else text
+
+
+def _people_here(speakers, summary):
+    """(names of the people on the call without the owner, the owner's name) for a note."""
+    names = {s: p["name"] for s, p in notes.speaker_people(link_people(speakers)).items()}
+    owner = library.person_names().get(summary.get("owner_id"))
+    return [n for n in dict.fromkeys(names.values()) if n != owner], owner
+
+
+def _accepted_links(summary):
+    """the links you approved, under the name each person has now."""
+    current = library.person_names()
+    return [(current.get(p.get("person_id"), p["name"]), [p["text"]]) for p in summary.get("linked_people") or []]
+
+
+def mentioned_people(out_dir):
+    """people a note talks about without a link, to approve or turn down. see mentions.suggest."""
+    out_dir = Path(out_dir)
+    path, note_path = out_dir / "note.json", out_dir / "note.md"
+    if not settings.link_mentions() or not path.exists() or not note_path.exists():
+        return []
+    summary = json.loads(path.read_text())
+    speakers = load_run(out_dir)[2]
+    return mentions.suggest(note_path.read_text(), *_people_here(speakers, summary),
+                            dismissed=summary.get("dismissed_people") or [])
+
+
+@_locked
+def answer_mentions(out_dir, link=(), dismiss=()):
+    """link the approved people in a note, as [(text, name)], and stop offering the turned down
+    ones. only the links change, so hand edits stay."""
+    out_dir = Path(out_dir)
+    path, note_path = out_dir / "note.json", out_dir / "note.md"
+    if not path.exists() or not note_path.exists():
+        raise ValueError("this meeting has no note yet")
+    known = mentions.everyone()
+    accepted = []
+    for text, name in link:
+        person = known.get(library.fold(name))
+        if not person or not text.strip():
+            raise ValueError(f"there's no one named {name}")
+        accepted.append({"text": text, "name": person["name"], "person_id": library.find_person(person["name"])})
+    summary = json.loads(path.read_text())
+    names = {p["name"] for p in accepted}
+    summary["linked_people"] = [p for p in summary.get("linked_people") or [] if p["name"] not in names] + accepted
+    summary["dismissed_people"] = list(dict.fromkeys([*(summary.get("dismissed_people") or []), *dismiss]))
+    _write_json(path, summary)
+    if accepted:
+        text = note_path.read_text()
+        atomic_write_text(note_path, mentions.link(text, _accepted_links({"linked_people": accepted})))
 
 
 def meeting_title(meta):
@@ -710,7 +763,8 @@ def save_note_edits(out_dir, markdown):
 
 
 # note.json fields that are about the note, not its words
-NOTE_SETTINGS = {"template", "backend", "model", "created", "owner_id", "edited"}
+NOTE_SETTINGS = {"template", "backend", "model", "created", "owner_id", "edited", "link_mentions", "linked_people",
+                 "dismissed_people"}
 
 
 @_locked
@@ -1155,6 +1209,7 @@ def write_note(out_dir, backend=None, project=None, owner=None, progress=print, 
                               template_name=template or settings.load()["note_template"],
                               topic_names=topics.choices())
     summary["owner_id"] = owner_id
+    summary["link_mentions"] = settings.link_mentions()
     with meeting_lock(out_dir.name):
         old = out_dir / "note.json"
         if old.exists() and "things_items" not in summary:
@@ -1165,6 +1220,10 @@ def write_note(out_dir, backend=None, project=None, owner=None, progress=print, 
                 before = {}
             if before.get("things_items"):
                 summary["things_items"] = before["things_items"]
+            # as do your answers about people it mentions
+            for key in ("linked_people", "dismissed_people"):
+                if before.get(key):
+                    summary[key] = before[key]
             # so do topics you chose, in the app or by editing the note here or in obsidian
             note_path = out_dir / "note.md"
             current = topics.in_note(note_path.read_text()) if note_path.exists() else []
