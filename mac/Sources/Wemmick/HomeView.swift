@@ -48,7 +48,7 @@ struct HomeView: View {
                 if let storage { card("Storage") { StorageBar(storage: storage) { freeing = true } } }
                 tiles(s)
                 card("Meetings per month") { MonthChart(rows: s.byMonth) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 16, alignment: .top)], spacing: 16) {
+                pair {
                     card("Who you meet with most") {
                         RankedBars(rows: s.peopleTop, note: { $0.minutes.map { "\(Int($0)) min talking" } }) { row in
                             store.people.first { $0.name == row.label }.map { person in
@@ -57,6 +57,8 @@ struct HomeView: View {
                         }
                     }
                     card("Teams you meet with most") { RankedBars(rows: s.teamsTop) }
+                }
+                pair {
                     card("Busiest projects") { RankedBars(rows: s.projectsTop) }
                     card("Meetings by weekday") { WeekdayChart(rows: weekdays(s.byWeekday)) }
                 }
@@ -73,6 +75,18 @@ struct HomeView: View {
                     self.storage = try? await API.get(["api", "storage"])
                 }
             }
+        }
+    }
+
+    // two cards side by side at the taller one's height, or stacked when the window's too narrow
+    private func pair(@ViewBuilder _ cards: () -> some View) -> some View {
+        let cards = cards()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                cards.frame(minWidth: 360, idealWidth: 360, maxWidth: .infinity)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 16) { cards }
         }
     }
 
@@ -118,7 +132,7 @@ struct HomeView: View {
             Text(title).font(.headline)
             content()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .card()
     }
 
@@ -221,7 +235,8 @@ struct WeekdayChart: View {
                 AxisValueLabel()
             }
         }
-        .frame(height: 180)
+        // a little shorter than five ranked bars, and grows to match the card beside it
+        .frame(minHeight: 160, idealHeight: 160, maxHeight: .infinity)
     }
 }
 
