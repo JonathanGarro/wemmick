@@ -658,6 +658,14 @@ final class Store {
         }
     }
 
+    func setTopics(_ names: [String], of project: Project) async {
+        struct Change: Encodable { let name: String; let topics: [String] }
+        await run {
+            let _: [String: [String]] = try await API.post(["api", "projects", "topics"], Change(name: project.name, topics: names))
+            await loadProjects()
+        }
+    }
+
     // kind is projects or topics
     func openInObsidian(_ kind: String, _ name: String) async {
         await run { let _: Ok = try await API.post(["api", kind, "open-obsidian"], ["name": name]) }

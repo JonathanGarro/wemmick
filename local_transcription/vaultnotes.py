@@ -88,13 +88,22 @@ def create(folder, name, text):
 
 
 def set_line(text, names, value):
-    """the note with one frontmatter property set: the first of names it has, else a new line
-    under names[0]. every other line is left as it is."""
-    line = yaml_text(value)
+    """the note with one frontmatter property set to a one-line value: the first of names it
+    has, else a new line under names[0]. every other line is left as it is."""
+    return _set(text, names, [f" {yaml_text(value)}"])
+
+
+def set_links(text, name, links):
+    """the note with one frontmatter property set to a list of links, the way obsidian writes it."""
+    return _set(text, (name,), [""] + [f"  - {json.dumps(f'[[{x}]]', ensure_ascii=False)}" for x in links])
+
+
+def _set(text, names, value):
+    """value is what follows the property's colon, then any lines under it."""
     rows = text.split("\n")
     end = next((i for i, row in enumerate(rows[1:], 1) if row.strip() == "---"), 0) if rows[0].strip() == "---" else 0
     if not end:
-        return f"---\n{names[0]}: {line}\n---\n{text}"
+        return "\n".join(["---", f"{names[0]}:{value[0]}", *value[1:], "---", text])
     for wanted in names:
         for i in range(1, end):
             if rows[i][:1] in (" ", "\t", "-") or rows[i].partition(":")[0].strip().lower() != wanted:
@@ -103,7 +112,8 @@ def set_line(text, names, value):
             while stop < end and rows[stop][:1] in (" ", "\t", "-"):
                 stop += 1
             ending = "\r" if rows[i].endswith("\r") else ""
-            rows[i:stop] = [f"{rows[i].partition(':')[0]}: {line}{ending}"]
+            rows[i:stop] = [f"{rows[i].partition(':')[0]}:{value[0]}{ending}"] + [f"{v}{ending}" for v in value[1:]]
             return "\n".join(rows)
-    rows.insert(end, f"{names[0]}: {line}")
+    ending = "\r" if rows[end].endswith("\r") else ""
+    rows[end:end] = [f"{names[0]}:{value[0]}{ending}"] + [f"{v}{ending}" for v in value[1:]]
     return "\n".join(rows)

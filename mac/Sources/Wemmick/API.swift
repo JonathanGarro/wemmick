@@ -156,12 +156,16 @@ struct Project: Codable, Hashable {
     let active: Bool?
     // whether it has a note in the project index. only the projects page is told
     var note: Bool?
+    // the topics in its note, which only the projects page is told too
+    var topics: [String]?
 }
 
 struct ProjectIndex: Codable {
     let projects: [Project]
     // the statuses to pick from
     let statuses: [String]
+    // the topics to pick from, nil with no topics folder, which hides them
+    let topics: [String]?
 }
 
 // a topic note, with the meetings whose note lists it

@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from local_transcription import library, paths, projects, settings, templates, vaultnotes
+from local_transcription.files import atomic_write_text
 
 # config
 PROPERTY = "topics"
@@ -124,6 +125,37 @@ def write(text, names):
         at = after[1] if after else end
         span = (at, at)
     return "\n".join(rows[:span[0]] + lines + rows[span[1]:])
+
+
+def of_projects():
+    """{project name: its topics} for every note in the project index."""
+    where = projects.index_dir()
+    if not where or not where.is_dir():
+        return {}
+    return {p.stem: in_note(p.read_text(encoding="utf-8", errors="replace"))
+            for p in where.glob("*.md") if not p.name.startswith(".")}
+
+
+def set_project(name, names):
+    """set the topics in a project's note, each a choice from the topics folder or already on
+    the note. every other line stays as it is. returns them."""
+    path = vaultnotes.find(projects.index_dir(), name)
+    if not path:
+        raise ValueError(f"{name} has no note in your project index")
+    # bytes, so line endings stay as they are
+    text = path.read_bytes().decode("utf-8")
+    chosen = known(names, in_note(text))
+    atomic_write_text(path, vaultnotes.set_links(text, PROPERTY, chosen))
+    return chosen
+
+
+def known(names, already=()):
+    """names as the topics folder spells them, or ValueError for one that isn't there."""
+    spelled = {n.strip().lower(): n for n in [*choices(), *already]}
+    unknown = [n for n in names if n.strip().lower() not in spelled]
+    if unknown:
+        raise ValueError(f"there's no topic named {unknown[0]}")
+    return _unique([spelled[n.strip().lower()] for n in names])
 
 
 def with_meetings():

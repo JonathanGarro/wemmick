@@ -504,33 +504,9 @@ struct NoteView: View {
 
     // the note's topics as pills, with a menu to add more. the first ones are the model's suggestions
     private func topicsRow(_ choices: [String]) -> some View {
-        let chosen = note?.topics ?? []
-        return FlowLayout(spacing: 6, trailing: false) {
-            ForEach(chosen, id: \.self) { topic in
-                HStack(spacing: 5) {
-                    Label(topic, systemImage: "tag").lineLimit(1)
-                    Button { Task { await setTopics(chosen.filter { $0 != topic }) } } label: {
-                        Label("Remove \(topic)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Remove this topic")
-                }
-                .noteChip()
-            }
-            Menu {
-                ForEach(choices.filter { !chosen.contains($0) }, id: \.self) { topic in
-                    Button(topic) { Task { await setTopics(chosen + [topic]) } }
-                }
-            } label: {
-                Label(chosen.isEmpty ? "Add Topic" : "Add", systemImage: "plus")
-            }
-            .menuStyle(.button)
-            .buttonStyle(.pill)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(choices.allSatisfy { chosen.contains($0) })
-            .help("File this note under a topic from your topics folder")
+        TopicPills(chosen: note?.topics ?? [], choices: choices,
+                   help: "File this note under a topic from your topics folder") { names in
+            Task { await setTopics(names) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -746,7 +722,7 @@ private struct InspectorFit: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     // a picked project or topic
     func noteChip() -> some View {
         font(.system(size: 12, weight: .semibold))

@@ -612,6 +612,7 @@ class TopicsRequest(BaseModel):
 class ProjectRequest(BaseModel):
     name: str
     status: str = projects.STATUSES[0]
+    topics: list[str] = []
 
 
 class SendRequest(BaseModel):
@@ -1734,13 +1735,28 @@ def create_app():
     def project_list():
         """every project, whether it has a note, and the statuses to pick from."""
         noted = {vaultnotes.key(p["name"]) for p in projects.index_projects()}
-        return {"projects": [{**p, "note": vaultnotes.key(p["name"]) in noted} for p in projects.all_projects()],
-                "statuses": projects.statuses()}
+        # None when there's no topics folder, which hides them
+        found = topics.of_projects() if topics.enabled() else {}
+        return {"projects": [{**p, "note": vaultnotes.key(p["name"]) in noted, "topics": found.get(p["name"], [])}
+                             for p in projects.all_projects()],
+                "statuses": projects.statuses(), "topics": topics.choices() if topics.enabled() else None}
 
     @app.post("/api/projects")
     def new_project(request: ProjectRequest):
         try:
-            return {"name": projects.create(request.name, request.status)}
+            # checked first, so an unknown topic doesn't leave a project without its topics
+            chosen = topics.known(request.topics)
+            name = projects.create(request.name, request.status)
+            if chosen:
+                topics.set_project(name, chosen)
+            return {"name": name}
+        except (ValueError, OSError) as err:
+            raise HTTPException(400, str(err))
+
+    @app.post("/api/projects/topics")
+    def project_topics(request: ProjectRequest):
+        try:
+            return {"topics": topics.set_project(request.name, request.topics)}
         except (ValueError, OSError) as err:
             raise HTTPException(400, str(err))
 

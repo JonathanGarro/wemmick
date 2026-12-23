@@ -161,6 +161,13 @@ struct ProjectView: View {
                 }
                 if project.note == true {
                     statusMenu
+                    if let choices = store.projectIndex?.topics {
+                        TopicPills(chosen: project.topics ?? [], choices: choices,
+                                   help: "File this project under a topic from your topics folder") { names in
+                            Task { await store.setTopics(names, of: project) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 } else {
                     Notice(text: "This name was typed into Wemmick and has no note in Obsidian.",
                            systemImage: "doc.badge.plus", tint: .secondary) {
@@ -379,11 +386,57 @@ private extension MeetingTable.Line {
     }
 }
 
+// topics as pills that can be removed, with a menu to add more, for a note or a project
+struct TopicPills: View {
+    let chosen: [String]
+    let choices: [String]
+    var trailing = false
+    let help: String
+    let set: ([String]) -> Void
+
+    var body: some View {
+        FlowLayout(spacing: 6, trailing: trailing) {
+            ForEach(chosen, id: \.self) { topic in
+                HStack(spacing: 5) {
+                    Label(topic, systemImage: "tag").lineLimit(1)
+                    Button { set(chosen.filter { $0 != topic }) } label: {
+                        Label("Remove \(topic)", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Remove this topic")
+                }
+                .noteChip()
+            }
+            Menu {
+                ForEach(choices.filter { !chosen.contains($0) }, id: \.self) { topic in
+                    Button(topic) { set(chosen + [topic]) }
+                }
+            } label: {
+                Label(chosen.isEmpty ? "Add Topic" : "Add", systemImage: "plus")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.pill)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(choices.allSatisfy { chosen.contains($0) })
+            .help(help)
+        }
+    }
+}
+
 struct NewProjectSheet: View {
     @Environment(Store.self) private var store
     // filled in for a project typed into the app that has no note
     var name = ""
     @State private var status = ""
+    @State private var topics: [String] = []
+
+    private struct New: Encodable {
+        let name: String
+        let status: String
+        let topics: [String]
+    }
 
     var body: some View {
         NewNoteSheet(title: "New Project", name: name,
@@ -391,8 +444,15 @@ struct NewProjectSheet: View {
             Picker("Status", selection: $status) {
                 ForEach(store.projectIndex?.statuses ?? [], id: \.self) { Text($0).tag($0) }
             }
+            if let choices = store.projectIndex?.topics {
+                LabeledContent("Topics") {
+                    TopicPills(chosen: topics, choices: choices, trailing: true,
+                               help: "File this project under a topic from your topics folder") { topics = $0 }
+                }
+            }
         } create: { typed in
-            let made: [String: String] = try await API.post(["api", "projects"], ["name": typed, "status": status])
+            let made: [String: String] = try await API.post(["api", "projects"],
+                                                            New(name: typed, status: status, topics: topics))
             await store.loadProjects()
             store.projectSelection = made["name"]
         }
