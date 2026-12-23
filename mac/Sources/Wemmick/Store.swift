@@ -38,16 +38,6 @@ enum Place: String, Hashable, CaseIterable {
     }
 }
 
-func accentTint(_ name: String) -> Color {
-    switch name {
-    case "red": .red
-    case "green": .green
-    case "purple": .purple
-    case "orange": .orange
-    default: .blue
-    }
-}
-
 enum Stage {
     case needsReview, writing, ready, noNote
 
@@ -90,11 +80,10 @@ final class Store {
     var focusTime: Double?
     // a tab for the open meeting to switch to, such as the transcript from its note
     var showTab: Tab?
+    // set while a transcript shows, so cmd+f finds in it rather than in the meeting list. a focused
+    // value for this mostly arrives as nil
+    var findInTranscript: (meetingId: String, find: () -> Void)?
     private var pendingLink: URL?
-    // the accent chosen in settings
-    var accent = "blue"
-    // Color.accentColor is the system's, so views that draw in the accent use this
-    var accentColor: Color { accentTint(accent) }
     var meetings: [Meeting] = []
     var jobs: [Job] = []
     // the meetings with a note being written, kept apart from jobs so a meeting's row only
@@ -162,7 +151,6 @@ final class Store {
 
     // what the rest of the app follows from settings
     func apply(_ settings: SettingsState) {
-        accent = settings.accent
         // kept so a recording can start without asking the server
         UserDefaults.standard.set(settings.micChannel, forKey: Self.micChannelKey)
         plaudInstalled = settings.plaudInstalled

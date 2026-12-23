@@ -22,6 +22,8 @@ struct SetupView: View {
     // bumped to have the model list read again after a download starts from here
     @State private var downloadsKick = 0
     @AppStorage(Prefs.offerToRecord) private var offerToRecord = true
+    // the step's text field
+    @FocusState private var typing: Bool
 
     enum Step: Int, CaseIterable {
         case welcome, name, models, notes, folder, todos, calls, done
@@ -44,11 +46,11 @@ struct SetupView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(28)
+            .padding(20)
             if settings != nil {
                 Divider()
                 footer
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, 20)
                     .padding(.vertical, 14)
             }
         }
@@ -90,9 +92,10 @@ struct SetupView: View {
                     dismiss()
                 }
                 Button("Try Again") { Task { await load() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
             }
+            .buttonStyle(.pill)
             .padding(.top, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -116,7 +119,9 @@ struct SetupView: View {
             Text("Notes are written for you, and your to-dos are the ones Wemmick looks for. Use the name people will be confirmed under, so your own voice is matched to you.")
                 .foregroundStyle(.secondary)
             TextField("Your full name", text: $name)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .focused($typing)
+                .fieldBox(focused: typing)
                 .frame(maxWidth: 320)
                 .padding(.top, 12)
                 .onSubmit { Task { await next() } }
@@ -125,7 +130,10 @@ struct SetupView: View {
                 HStack {
                     Text("Already in Wemmick:").foregroundStyle(.secondary)
                     ForEach(Array(matches), id: \.self) { person in
-                        Button(person) { name = person }.buttonStyle(.link)
+                        Button(person) { name = person }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.accent)
+                            .pointerStyle(.link)
                     }
                 }
                 .font(.callout)
@@ -138,15 +146,20 @@ struct SetupView: View {
             if !s.modelReady {
                 VStack(alignment: .leading, spacing: 6) {
                     Link("1. Accept the speaker model's terms", destination: URL(string: s.hfTermsUrl) ?? Self.termsUrl)
+                        .foregroundStyle(Theme.accent)
                     Link("2. Create a read token", destination: URL(string: "https://huggingface.co/settings/tokens")!)
+                        .foregroundStyle(Theme.accent)
                     Text("3. Paste the token here, then download")
                 }
                 .padding(.top, 10)
                 HStack {
                     SecureField(s.hfToken == nil ? "hf_…" : "Saved. Paste another to replace it", text: $hfToken)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .focused($typing)
+                        .fieldBox(focused: typing)
                         .frame(maxWidth: 320)
                     Button(working ? "Checking…" : "Save and Check") { Task { await saveHFToken() } }
+                        .buttonStyle(.pill)
                         .disabled(working || (hfToken.isEmpty && s.hfToken == nil))
                 }
                 .padding(.top, 4)
@@ -158,6 +171,8 @@ struct SetupView: View {
             }
             ModelDownloads(tokenReady: s.hfToken != nil || s.modelReady)
                 .id(downloadsKick)
+                .buttonStyle(.pill)
+                .card()
                 .padding(.top, 14)
             Text("They keep downloading if you continue.")
                 .font(.callout)
@@ -185,10 +200,13 @@ struct SetupView: View {
                         .padding(.top, 8)
                 } else {
                     SecureField("sk-ant-…", text: $claudeKey)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .focused($typing)
+                        .fieldBox(focused: typing)
                         .frame(maxWidth: 320)
                         .padding(.top, 8)
                     Link("Create a key in the Anthropic Console", destination: URL(string: "https://console.anthropic.com/settings/keys")!)
+                        .foregroundStyle(Theme.accent)
                         .font(.callout)
                     if claudeKey.isEmpty {
                         Text("Paste a key to continue with Claude, or choose the model on this Mac.")
@@ -209,7 +227,9 @@ struct SetupView: View {
                     .foregroundStyle(s.meetingNotesDir == nil ? .secondary : .primary)
                 Spacer()
                 Button("Choose…") { chooseFolder(s) }
+                    .buttonStyle(.pill)
             }
+            .card(padding: 10)
             .padding(.top, 12)
         case .todos:
             header("To-dos", "checklist")
@@ -239,7 +259,7 @@ struct SetupView: View {
                 .padding(.top, 12)
         case .done:
             header("You're set", "checkmark.seal")
-            Text("Click Record Call, drop a recording on the window, or press ⌘O to transcribe your first meeting. The first time you confirm who's who, Wemmick learns their voices, so later meetings name them on their own.")
+            Text("Click the record button, drop a recording on the window, or press ⌘O to transcribe your first meeting. The first time you confirm who's who, Wemmick learns their voices, so later meetings name them on their own.")
             Text("Everything you chose is in Settings.")
                 .foregroundStyle(.secondary)
                 .padding(.top, 8)
@@ -247,9 +267,16 @@ struct SetupView: View {
     }
 
     private func header(_ title: String, _ icon: String) -> some View {
-        Label(title, systemImage: icon)
-            .font(.title2.weight(.semibold))
-            .padding(.bottom, 12)
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accentFill))
+                .accessibilityHidden(true)
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        }
+        .padding(.bottom, 14)
     }
 
     private var footer: some View {
@@ -269,10 +296,11 @@ struct SetupView: View {
                 Button("Skip") { move(1) }
             }
             Button(step == .done ? "Start Using Wemmick" : "Continue") { Task { await next() } }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(working || (step == .name && name.trimmingCharacters(in: .whitespaces).isEmpty) || needsClaudeKey)
         }
+        .buttonStyle(.pill)
     }
 
     // claude can't write notes without a key, so continuing waits for one

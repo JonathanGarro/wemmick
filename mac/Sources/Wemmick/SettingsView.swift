@@ -35,21 +35,22 @@ struct SettingsView: View {
     @State private var plaudSetupShown = false
     @AppStorage(Prefs.settingsTab) private var tab = SettingsTab.general
 
+    private static let formWidth: CGFloat = 680
+
     var body: some View {
-        Group {
-            if let settings { form(settings) } else { ProgressView() }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Settings")
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Settings", selection: $tab) {
-                    ForEach(SettingsTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                PageHeader(title: "Settings")
+                TabStrip(selection: $tab, items: SettingsTab.allCases.map { TabItem(value: $0, label: $0.rawValue) })
             }
+            // over the form's sections, which sit 20 points inside its width
+            .padding(.horizontal, 20)
+            .frame(maxWidth: Self.formWidth)
+            .padding(.top, 4)
+            Group {
+                if let settings { form(settings) } else { ProgressView() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task {
             settings = try? await API.get(["api", "settings"])
@@ -70,11 +71,12 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         // the descriptions under each setting at the size of its name, as the system's are small
         .font(.body)
         // the form fills the page so its scroll bar sits at the window's edge,
         // with the sections kept to a readable width in the middle
-        .contentMargins(.horizontal, max(0, (width - 680) / 2), for: .scrollContent)
+        .contentMargins(.horizontal, max(0, (width - Self.formWidth) / 2), for: .scrollContent)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sheet(isPresented: $enteringKey) {
             KeySheet { key in await keyAction { try await API.put(["api", "settings", "key"], ["key": key]) } }
@@ -121,7 +123,7 @@ struct SettingsView: View {
         }
     }
 
-    // your name and mic, the accent color, and recording calls
+    // your name and mic, and recording calls
     @ViewBuilder
     private func general(_ s: SettingsState) -> some View {
         SettingsSection("You") {
@@ -145,31 +147,6 @@ struct SettingsView: View {
             } label: {
                 Text("Your mic channel")
                 Text("For call recordings with your mic on one side and the call on the other, like Audio Hijack's.")
-            }
-        }
-
-        SettingsSection("Appearance") {
-            LabeledContent {
-                HStack(spacing: 10) {
-                    ForEach(s.accents, id: \.self) { name in
-                        Button { Task { await save(SettingsChange(accent: name)) } } label: {
-                            Circle()
-                                .fill(accentTint(name).gradient)
-                                .frame(width: 20, height: 20)
-                                .overlay {
-                                    if name == s.accent {
-                                        Circle().fill(.white).frame(width: 7, height: 7)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .help(name.capitalized)
-                        .accessibilityLabel(name.capitalized)
-                    }
-                }
-            } label: {
-                Text("Accent color")
-                Text("Buttons, links, highlights and charts.")
             }
         }
 
@@ -283,6 +260,7 @@ struct SettingsView: View {
                 if s.keySource == "env" {
                     Button("Move to Keychain") { Task { await keyAction { try await API.post(["api", "settings", "key", "move"]) } } }
                         .buttonStyle(.borderedProminent)
+                        .tint(Theme.accentFill)
                         .help("Copy the key into the Keychain and take it out of .env")
                 }
                 Button(s.key == nil ? "Add Key…" : "Replace Key…") { enteringKey = true }
@@ -409,6 +387,7 @@ struct SettingsView: View {
                     HStack {
                         if !node {
                             Link("Get Node.js", destination: URL(string: "https://nodejs.org/en/download")!)
+                                .foregroundStyle(Theme.accent)
                         }
                         Button("Copy Command") {
                             NSPasteboard.general.clearContents()
@@ -444,6 +423,7 @@ struct SettingsView: View {
                 }
                 if !s.modelReady, let url = URL(string: s.hfTermsUrl) {
                     Link("Accept the Terms", destination: url)
+                        .foregroundStyle(Theme.accent)
                 }
                 Spacer()
                 if let hfCheck {
@@ -487,7 +467,9 @@ struct SettingsView: View {
             }
             LabeledContent {
                 Button(s.libraryDir) { NSWorkspace.shared.open(URL(fileURLWithPath: s.libraryDir)) }
-                    .buttonStyle(.link)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                    .pointerStyle(.link)
                     .lineLimit(1)
                     .truncationMode(.middle)
             } label: {
@@ -499,7 +481,9 @@ struct SettingsView: View {
             DisclosureGroup("Advanced") {
                 LabeledContent("Server code") {
                     Button(Server.shared.serverDir.path) { NSWorkspace.shared.activateFileViewerSelecting([Server.shared.serverDir]) }
-                        .buttonStyle(.link)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.accent)
+                        .pointerStyle(.link)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -524,7 +508,9 @@ struct SettingsView: View {
                 Button(Server.shared.logFile.lastPathComponent) {
                     NSWorkspace.shared.activateFileViewerSelecting([Server.shared.logFile])
                 }
-                .buttonStyle(.link)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
+                .pointerStyle(.link)
                 .help(Server.shared.logFile.path)
             }
             LabeledContent {
@@ -552,6 +538,7 @@ struct SettingsView: View {
             } else if plaud != nil {
                 Button("Sign In…") { Task { await plaudAction(["api", "plaud", "login"]) } }
                     .buttonStyle(.borderedProminent)
+                    .tint(Theme.accentFill)
                     .help("Open Plaud's sign in page in your browser")
             } else {
                 ProgressView().controlSize(.small)
@@ -812,8 +799,7 @@ struct SettingsView: View {
             Text(label).font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .card()
     }
 
     private func modelHint(_ s: SettingsState) -> String {
@@ -875,22 +861,28 @@ struct KeySheet: View {
     let save: (String) async -> Bool
     @State private var key = ""
     @State private var saving = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.headline)
+            Text(title).font(.title2.bold())
             Text(message)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             SecureField(placeholder, text: $key)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .fieldBox(focused: focused)
                 .onSubmit { Task { await submit() } }
             HStack {
                 Link(linkTitle, destination: link)
+                    .foregroundStyle(Theme.accent)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.pill)
                     .keyboardShortcut(.cancelAction)
                 Button(saving ? "Saving" : "Save") { Task { await submit() } }
+                    .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(saving || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -929,6 +921,7 @@ struct TemplateEditor: View {
     @State private var error: String?
     @State private var saving = false
     @State private var confirmDelete = false
+    @FocusState private var naming: Bool
 
     private static let placeholders: [(String, String)] = [
         ("{{date}}", "the meeting's date"),
@@ -949,11 +942,13 @@ struct TemplateEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if draft.builtIn {
-                    Text(draft.name).font(.headline)
+                    Text(draft.name).font(.title2.bold())
                     Text("Built in, so duplicate it to make changes").foregroundStyle(.secondary)
                 } else {
                     TextField("Template name", text: $draft.name)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .focused($naming)
+                        .fieldBox(focused: naming)
                         .frame(maxWidth: 280)
                 }
                 Spacer()
@@ -964,7 +959,7 @@ struct TemplateEditor: View {
                     .disabled(draft.builtIn)
                     .scrollContentBackground(.hidden)
                     .padding(6)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                    .background(Theme.track, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Placeholders").font(.headline)
@@ -983,8 +978,7 @@ struct TemplateEditor: View {
                 .frame(width: 230)
             }
             if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                Notice(error, systemImage: "exclamationmark.triangle.fill", tint: .red)
             }
             HStack {
                 if !draft.builtIn, draft.original != nil {
@@ -995,10 +989,12 @@ struct TemplateEditor: View {
                     .keyboardShortcut(.cancelAction)
                 if !draft.builtIn {
                     Button(saving ? "Saving" : "Save") { Task { await save() } }
+                        .buttonStyle(.primary)
                         .keyboardShortcut(.defaultAction)
                         .disabled(saving || draft.name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
+            .buttonStyle(.pill)
         }
         .padding(20)
         .frame(minWidth: 720, idealWidth: 820, minHeight: 500, idealHeight: 560)

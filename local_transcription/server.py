@@ -530,7 +530,6 @@ class VocabRequest(BaseModel):
 
 
 class SettingsRequest(BaseModel):
-    accent: str | None = None
     claude_model: str | None = None
     todo_app: str | None = None
     # "" clears one, going back to .env
@@ -727,7 +726,7 @@ def create_app():
         return {"entries": rows, "used": len(", ".join(r["term"] for r in rows)), "max": vocab.PROMPT_MAX_CHARS}
 
     def settings_state():
-        return {**settings.load(), "claude_model": settings.claude_model(), "accents": settings.ACCENTS,
+        return {**settings.load(), "claude_model": settings.claude_model(),
                 "models": [{"id": k, **v} for k, v in settings.MODELS.items()],
                 "key": settings.masked_key(), "key_source": keychain.source(), "usage": library.usage_totals(),
                 "plaud_installed": plaud.installed(), "node_installed": shutil.which("npm") is not None,
@@ -908,7 +907,7 @@ def create_app():
     @app.put("/api/settings")
     def put_settings(request: SettingsRequest):
         try:
-            settings.save(accent=request.accent, claude_model=request.claude_model, todo_app=request.todo_app,
+            settings.save(claude_model=request.claude_model, todo_app=request.todo_app,
                           meeting_notes_dir=request.meeting_notes_dir,
                           people_dir=request.people_dir, project_index_dir=request.project_index_dir,
                           topics_dir=request.topics_dir, project_template=request.project_template,

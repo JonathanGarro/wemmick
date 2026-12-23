@@ -19,14 +19,13 @@ struct HomeView: View {
                 } description: {
                     Text(loadError)
                 } actions: {
-                    Button("Try Again") { Task { await load() } }
+                    Button("Try Again") { Task { await load() } }.buttonStyle(.pill)
                 }
             } else {
                 ProgressView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Data")
         .task(id: store.revision) { await load() }
     }
 
@@ -44,11 +43,12 @@ struct HomeView: View {
 
     private func content(_ s: HomeStats) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
+                PageHeader(title: "Data")
                 if let storage { card("Storage") { StorageBar(storage: storage) { freeing = true } } }
                 tiles(s)
                 card("Meetings per month") { MonthChart(rows: s.byMonth) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 20, alignment: .top)], spacing: 20) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 16, alignment: .top)], spacing: 16) {
                     card("Who you meet with most") {
                         RankedBars(rows: s.peopleTop, note: { $0.minutes.map { "\(Int($0)) min talking" } }) { row in
                             store.people.first { $0.name == row.label }.map { person in
@@ -61,7 +61,9 @@ struct HomeView: View {
                     card("Meetings by weekday") { WeekdayChart(rows: weekdays(s.byWeekday)) }
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 20)
             .frame(maxWidth: 1100)
             .frame(maxWidth: .infinity)
         }
@@ -108,8 +110,7 @@ struct HomeView: View {
         }
         // no least width, so every tile in the row gets the same share
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .card()
     }
 
     private func card(_ title: String, @ViewBuilder content: () -> some View) -> some View {
@@ -118,8 +119,7 @@ struct HomeView: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+        .card()
     }
 
     // weekends show only when there are real weekend meetings, not the odd one
@@ -133,7 +133,6 @@ struct HomeView: View {
 
 // columns over time, with the hovered month's count above the chart
 struct MonthChart: View {
-    @Environment(Store.self) private var store
     let rows: [Count]
     @State private var hovered: String?
 
@@ -147,12 +146,12 @@ struct MonthChart: View {
             // months apart they fall on jan, apr, jul and oct whenever the history starts
             let every = [1, 2, 3, 6, 12].first { rows.count <= $0 * 12 } ?? 12
             let labelled = rows.map(\.label).filter { Self.month($0).map { ($0 - 1) % every == 0 } ?? false }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 10) {
                 readout
                 Chart(rows, id: \.label) { row in
                     BarMark(x: .value("Month", row.label), y: .value("Meetings", row.value), width: .ratio(0.7))
                         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
-                        .foregroundStyle(store.accentColor.opacity(hovered == nil || hovered == row.label ? 1 : 0.45))
+                        .foregroundStyle(Theme.accent.opacity(hovered == nil || hovered == row.label ? 1 : 0.45))
                 }
                 .chartXSelection(value: $hovered)
                 .chartXAxis {
@@ -162,7 +161,7 @@ struct MonthChart: View {
                 }
                 .chartYAxis {
                     AxisMarks(position: .leading) { _ in
-                        AxisGridLine().foregroundStyle(.quaternary)
+                        AxisGridLine().foregroundStyle(Theme.track)
                         AxisValueLabel()
                     }
                 }
@@ -201,7 +200,6 @@ struct MonthChart: View {
 }
 
 struct WeekdayChart: View {
-    @Environment(Store.self) private var store
     let rows: [Count]
     @State private var hovered: String?
 
@@ -209,7 +207,7 @@ struct WeekdayChart: View {
         Chart(rows, id: \.label) { row in
             BarMark(x: .value("Day", row.label), y: .value("Meetings", row.value), width: .ratio(0.55))
                 .clipShape(UnevenRoundedRectangle(topLeadingRadius: 4, topTrailingRadius: 4))
-                .foregroundStyle(store.accentColor.opacity(hovered == nil || hovered == row.label ? 1 : 0.45))
+                .foregroundStyle(Theme.accent.opacity(hovered == nil || hovered == row.label ? 1 : 0.45))
                 .annotation(position: .top, spacing: 4) {
                     if hovered == row.label {
                         Text("\(Int(row.value))").font(.caption.weight(.medium)).monospacedDigit()
@@ -219,7 +217,7 @@ struct WeekdayChart: View {
         .chartXSelection(value: $hovered)
         .chartYAxis {
             AxisMarks(position: .leading) { _ in
-                AxisGridLine().foregroundStyle(.quaternary)
+                AxisGridLine().foregroundStyle(Theme.track)
                 AxisValueLabel()
             }
         }
@@ -229,7 +227,6 @@ struct WeekdayChart: View {
 
 // longest first, a thin bar per row with its count, and an action when a row can open something
 struct RankedBars: View {
-    @Environment(Store.self) private var store
     let rows: [Count]
     var note: (Count) -> String? = { _ in nil }
     var open: (Count) -> (() -> Void)? = { _ in nil }
@@ -259,7 +256,7 @@ struct RankedBars: View {
                 Text(row.label)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(linked ? store.accentColor : .primary)
+                    .foregroundStyle(linked ? Theme.accent : .primary)
                 Spacer(minLength: 8)
                 Text("\(Int(row.value))").monospacedDigit()
                 if let extra = note(row) {
@@ -269,8 +266,8 @@ struct RankedBars: View {
             .font(.callout)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary.opacity(0.6))
-                    Capsule().fill(store.accentColor)
+                    Capsule().fill(Theme.track)
+                    Capsule().fill(Theme.accent)
                         .frame(width: max(4, geo.size.width * row.value / top))
                 }
             }
@@ -283,13 +280,12 @@ struct RankedBars: View {
 // the library's size in three parts, with the recordings first since they're the part that
 // can go
 struct StorageBar: View {
-    @Environment(Store.self) private var store
     let storage: Storage
     let freeUp: () -> Void
 
     private var parts: [(label: String, detail: String, bytes: Double, style: AnyShapeStyle)] {
-        [("Recordings", "\(storage.recordings.count) original recordings", storage.recordingsBytes, AnyShapeStyle(store.accentColor)),
-         ("Transcripts and notes", "Kept when a recording is deleted", storage.notesBytes, AnyShapeStyle(store.accentColor.opacity(0.45))),
+        [("Recordings", "\(storage.recordings.count) original recordings", storage.recordingsBytes, AnyShapeStyle(Theme.accent)),
+         ("Transcripts and notes", "Kept when a recording is deleted", storage.notesBytes, AnyShapeStyle(Theme.accent.opacity(0.45))),
          ("App and models", "Python and the transcription and note models", storage.appBytes, AnyShapeStyle(.tertiary))]
     }
 
@@ -301,6 +297,7 @@ struct StorageBar: View {
                 Text("used, \(bytes(storage.freeBytes)) free on this Mac").foregroundStyle(.secondary)
                 Spacer()
                 Button("Free Up Space…", action: freeUp)
+                    .buttonStyle(.pill)
                     .disabled(storage.recordings.isEmpty)
             }
             GeometryReader { geo in
@@ -342,18 +339,26 @@ struct FreeUpSpace: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Free Up Space").font(.title2.weight(.semibold))
+            Text("Free Up Space").font(.title2.bold())
             Text("Deleting a recording keeps its meeting's transcript and note, but it can't be played back or transcribed again.")
                 .foregroundStyle(.secondary)
-            Table(recordings, selection: $picked) {
-                TableColumn("Meeting") { r in Text(r.title ?? r.meetingId) }
-                TableColumn("Date") { r in Text(r.date ?? "") }
-                    .width(90)
-                TableColumn("Status") { r in Text(r.archived == nil ? "Inbox" : "Archived").foregroundStyle(.secondary) }
-                    .width(70)
-                TableColumn("Size") { r in Text(bytes(r.bytes)).monospacedDigit() }
-                    .width(70)
+            VStack(spacing: 6) {
+                columns(Text("Meeting"), date: Text("Date"), status: Text("Status"), size: Text("Size"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                RowStack(ids: recordings.map(\.id), selection: $picked) {
+                    ForEach(recordings) { r in
+                        RowStackRow(id: r.id) {
+                            columns(Text(r.title ?? r.meetingId), date: Text(r.date ?? ""),
+                                    status: Text(r.archived == nil ? "Inbox" : "Archived"),
+                                    size: Text(bytes(r.bytes)))
+                        }
+                    }
+                }
             }
+            .padding(.top, 10)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.track))
             .frame(minHeight: 320)
             HStack {
                 Button("Select Archived") { picked = Set(recordings.filter { $0.archived != nil }.map(\.id)) }
@@ -368,6 +373,7 @@ struct FreeUpSpace: View {
                 Button("Delete Recordings…", role: .destructive) { confirming = true }
                     .disabled(picked.isEmpty)
             }
+            .buttonStyle(.pill)
         }
         .padding(20)
         .frame(minWidth: 620, minHeight: 480)
@@ -375,6 +381,15 @@ struct FreeUpSpace: View {
             Button("Delete", role: .destructive) { Task { await drop() } }
         } message: {
             Text("They move to the Trash, freeing \(bytes(pickedBytes)) once it's emptied. The meetings keep their transcripts and notes.")
+        }
+    }
+
+    private func columns(_ meeting: Text, date: Text, status: Text, size: Text) -> some View {
+        HStack(spacing: 10) {
+            meeting.lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+            date.monospacedDigit().frame(width: 90, alignment: .leading)
+            status.rowSecondary().frame(width: 70, alignment: .leading)
+            size.monospacedDigit().frame(width: 70, alignment: .trailing)
         }
     }
 

@@ -83,7 +83,7 @@ INSTALL_DIRS = [Path("/Applications"), Path.home() / "Applications"]
 
 # helpers
 def make_default_icon(path):
-    """a plain rounded square with a waveform, until you choose your own."""
+    """a plain version of assets/make_icon.swift's waveform, until you choose your own."""
     from PIL import Image, ImageDraw
 
     size = 1024
@@ -91,7 +91,7 @@ def make_default_icon(path):
     draw = ImageDraw.Draw(image)
     # full bleed, since macos 26 masks icons to its own squircle and sets anything
     # smaller on a dark backdrop
-    top, bottom = (47, 111, 222), (24, 52, 110)
+    top, bottom = (124, 110, 242), (46, 36, 122)
     gradient = Image.new("RGBA", (size, size))
     for y in range(size):
         t = y / size
@@ -102,7 +102,7 @@ def make_default_icon(path):
     left = (size - (len(heights) * bar + (len(heights) - 1) * gap)) // 2
     for i, h in enumerate(heights):
         x = left + i * (bar + gap)
-        draw.rounded_rectangle((x, size // 2 - h // 2, x + bar, size // 2 + h // 2), bar // 2, fill=(255, 255, 255, 235))
+        draw.rounded_rectangle((x, size // 2 - h // 2, x + bar, size // 2 + h // 2), bar // 2, fill=(250, 246, 238, 255))
     path.parent.mkdir(parents=True, exist_ok=True)
     image.save(path)
 

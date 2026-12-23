@@ -30,31 +30,32 @@ struct VocabularyView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSent: [VocabEntry] = []
     @FocusState private var addFocused: Bool
+    @FocusState private var variantsFocused: Bool
 
     var body: some View {
         // a scrolling page, like home and settings. a table or plain stack filling a pane of the
         // two column layout is drawn blank on macOS 26
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                PageHeader(title: "Vocabulary", subtitle: loaded ? "\(rows.count) term\(rows.count == 1 ? "" : "s")" : "") {
+                    SquircleButton("plus", help: "Add a term") { addFocused = true }
+                }
                 Text("Terms Whisper should spell your way, such as acronyms, project names and jargon. Each term is a spelling hint, and anything it mishears the same way every time can be listed under Also Heard As to be replaced with the term. Changes apply to recordings transcribed from now on. People's names are added as hints on their own.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                addBar
-                usage
-                Divider().padding(.vertical, 4)
-                terms
+                VStack(alignment: .leading, spacing: 12) {
+                    addBar
+                    usage
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
+                terms.padding(.top, 6)
             }
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 20)
             .frame(maxWidth: 900, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .navigationTitle("Vocabulary")
-        .navigationSubtitle(loaded ? "\(rows.count) term\(rows.count == 1 ? "" : "s")" : "")
-        .toolbar {
-            ToolbarItem {
-                Button { addFocused = true } label: { Label("Add Term", systemImage: "plus") }
-                    .help("Add a term")
-            }
+            .frame(maxWidth: .infinity)
         }
         .task { await load() }
         .onChange(of: rows) { scheduleSave() }
@@ -62,26 +63,28 @@ struct VocabularyView: View {
     }
 
     private var addBar: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: 8) {
             TextField("Term", text: $newTerm, prompt: Text("Term, such as GMS"))
                 .focused($addFocused)
-                .frame(maxWidth: 240)
+                .fieldBox(focused: addFocused)
+                .frame(maxWidth: 220)
                 .onSubmit(add)
             TextField("Also heard as", text: $newVariants, prompt: Text("Also heard as, such as GMs, G.M.S."))
-                .frame(maxWidth: 340)
+                .focused($variantsFocused)
+                .fieldBox(focused: variantsFocused)
                 .onSubmit(add)
             Button("Add", action: add)
+                .buttonStyle(.primary)
                 .disabled(newTerm.trimmingCharacters(in: .whitespaces).isEmpty)
         }
-        .textFieldStyle(.roundedBorder)
+        .textFieldStyle(.plain)
     }
 
     private var usage: some View {
         VStack(alignment: .leading, spacing: 4) {
             Gauge(value: Double(Swift.min(used, Swift.max(max, 1))), in: 0...Double(Swift.max(max, 1))) {}
                 .gaugeStyle(.accessoryLinearCapacity)
-                .tint(used > max ? .red : store.accentColor)
-                .frame(maxWidth: 420)
+                .tint(used > max ? .red : Theme.accent)
             Text("Spelling hints use \(used) of \(max) characters\(used > max ? ", so the last terms are left out. Fixes still apply to them" : "").")
                 .font(.caption)
                 .foregroundStyle(used > max ? .red : .secondary)
@@ -96,7 +99,7 @@ struct VocabularyView: View {
             } description: {
                 Text(loadError)
             } actions: {
-                Button("Try Again") { Task { await load() } }
+                Button("Try Again") { Task { await load() } }.buttonStyle(.pill)
             }
         } else if !loaded {
             ProgressView().frame(maxWidth: .infinity)
@@ -104,27 +107,15 @@ struct VocabularyView: View {
             ContentUnavailableView("No Terms Yet", systemImage: "character.book.closed",
                                    description: Text("Add acronyms and names Whisper gets wrong."))
         } else {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                GridRow {
-                    Text("Term")
-                    Text("Also Heard As")
-                    Color.clear.frame(width: 1, height: 1)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    GroupHeader("Term").frame(width: 220, alignment: .leading)
+                    GroupHeader("Also Heard As")
                 }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
                 ForEach($rows) { $row in
-                    GridRow {
-                        TextField("Term", text: $row.term)
-                            .fontWeight(.medium)
-                            .frame(width: 220)
-                        TextField("Also heard as", text: $row.variants, prompt: Text("none"))
-                        Button { remove([row.id]) } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
-                            .help("Remove \(row.term)")
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    .contextMenu { Button("Remove") { remove([row.id]) } }
+                    TermRow(row: $row) { remove([row.id]) }
+                        .contextMenu { Button("Remove") { remove([row.id]) } }
                 }
             }
         }
@@ -204,5 +195,34 @@ struct VocabularyView: View {
             store.show(error.localizedDescription)
             await load()
         }
+    }
+}
+
+// a term and what it's heard as, edited in place in one card, with a purple edge while typing
+private struct TermRow: View {
+    @Binding var row: VocabularyView.Row
+    let remove: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField("Term", text: $row.term)
+                .fontWeight(.semibold)
+                .focused($focused)
+                .frame(width: 220)
+            TextField("Also heard as", text: $row.variants, prompt: Text("none"))
+                .focused($focused)
+            Button(action: remove) { Image(systemName: "minus.circle") }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Remove \(row.term)")
+                .accessibilityLabel("Remove \(row.term)")
+        }
+        .textFieldStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.track))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Theme.accent.opacity(focused ? 0.6 : 0), lineWidth: 1.5))
     }
 }

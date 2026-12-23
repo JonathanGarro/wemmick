@@ -17,7 +17,6 @@ log = logging.getLogger(__name__)
 
 # config
 SETTINGS_PATH = paths.DATA_DIR / "settings.json"
-ACCENTS = ["blue", "red", "green", "purple", "orange"]
 # where found to-dos go, one app at a time. "none" turns the to-do features off
 TODO_APPS = ["things", "todoist", "reminders", "none"]
 THINGS_APP = Path("/Applications/Things3.app")
@@ -86,8 +85,7 @@ def load():
     # installed. finding to-dos needs claude, so without a key there's nothing to send
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
     default_app = "things" if THINGS_APP.exists() and has_key else "none"
-    return {"accent": saved.get("accent") if saved.get("accent") in ACCENTS else "blue",
-            "claude_model": saved.get("claude_model") if saved.get("claude_model") in MODELS else None,
+    return {"claude_model": saved.get("claude_model") if saved.get("claude_model") in MODELS else None,
             "todo_app": saved.get("todo_app") if saved.get("todo_app") in TODO_APPS else default_app,
             **{key: saved.get(key) or None for key in FOLDERS},
             # the note new projects start from, or None for a plain one
@@ -117,8 +115,6 @@ def _save(changes):
     if "todo_app" not in _saved():
         # the default to-do app follows whether there's a key, so don't pin it until chosen
         current.pop("todo_app")
-    if changes.get("accent") is not None and changes["accent"] not in ACCENTS:
-        raise ValueError(f"accent must be one of {', '.join(ACCENTS)}")
     if changes.get("claude_model") is not None and changes["claude_model"] not in MODELS:
         raise ValueError(f"model must be one of {', '.join(MODELS)}")
     if changes.get("todo_app") is not None and changes["todo_app"] not in TODO_APPS:

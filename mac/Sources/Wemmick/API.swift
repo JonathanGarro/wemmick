@@ -313,9 +313,7 @@ struct Usage: Codable {
 }
 
 struct SettingsState: Codable {
-    let accent: String
     let claudeModel: String
-    let accents: [String]
     let models: [ClaudeModel]
     let key: String?
     // "keychain", "env", or nil when there is no key
@@ -416,7 +414,6 @@ struct KeyCheck: Codable {
 }
 
 struct SettingsChange: Encodable {
-    var accent: String?
     var claudeModel: String?
     var todoApp: String?
     // "" goes back to the folder in .env

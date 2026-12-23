@@ -29,59 +29,63 @@ struct PeopleList: View {
 
     var body: some View {
         @Bindable var store = store
-        List(shown, selection: $store.personSelection) { p in
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(p.name).font(.body.weight(.medium))
-                    Spacer()
-                    Text(count(p.meetings, "meeting"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                if !p.subtitle.isEmpty {
-                    Text(p.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.vertical, 4)
-            .tag(p.personId)
-        }
-        .contextMenu(forSelectionType: String.self) { ids in
-            if let person = store.person(ids.first) {
-                Button("Merge Into…") { merging = person }
-                Divider()
-                Button("Delete…", role: .destructive) { deleting = person }
-            }
-        }
-        .deletePerson($deleting)
-        .sheet(item: $merging) { MergePersonSheet(person: $0) }
-        .overlay {
-            if shown.isEmpty {
-                if !search.isEmpty { ContentUnavailableView.search(text: search) }
-                else { ContentUnavailableView("No People Yet", systemImage: "person.2",
-                                             description: Text("People are added when you name a speaker.")) }
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) { ListSearch(text: $search, prompt: "Name, organization or team") }
-        .navigationTitle("People")
-        .navigationSubtitle(store.people.count == 1 ? "1 person" : "\(store.people.count) people")
-        .navigationSplitViewColumnWidth(min: 240, ideal: 290)
-        .toolbar {
-            ToolbarItem {
-                Menu {
+        let shown = self.shown
+        VStack(spacing: 0) {
+            ListHeader(title: "People", subtitle: store.people.count == 1 ? "1 person" : "\(store.people.count) people") {
+                SquircleMenu("arrow.up.arrow.down", help: "Sort people") {
                     Picker("Sort By", selection: $sort) {
                         ForEach(PeopleSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.inline)
-                } label: {
-                    Label("Sort", systemImage: "arrow.up.arrow.down")
                 }
-                .help("Sort people")
+            }
+            ListSearch(text: $search, prompt: "Name, organization or team")
+            if shown.isEmpty {
+                Group {
+                    if !search.isEmpty { ContentUnavailableView.search(text: search) }
+                    else { ContentUnavailableView("No People Yet", systemImage: "person.2",
+                                                 description: Text("People are added when you name a speaker.")) }
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                RowStack(ids: shown.map(\.personId), selection: $store.personSelection) {
+                    ForEach(shown) { p in
+                        RowStackRow(id: p.personId) { PersonRow(person: p) }
+                            .contextMenu {
+                                Button("Merge Into…") { merging = p }
+                                Divider()
+                                Button("Delete…", role: .destructive) { deleting = p }
+                            }
+                    }
+                }
             }
         }
+        .deletePerson($deleting)
+        .sheet(item: $merging) { MergePersonSheet(person: $0) }
         .task { await store.loadPeople() }
+    }
+}
+
+private struct PersonRow: View {
+    let person: Person
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(person.name).font(.headline).lineLimit(1)
+                Spacer()
+                Text(count(person.meetings, "meeting"))
+                    .font(.subheadline)
+                    .rowSecondary()
+                    .fixedSize()
+            }
+            if !person.subtitle.isEmpty {
+                Text(person.subtitle)
+                    .font(.subheadline)
+                    .rowSecondary()
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -90,8 +94,6 @@ struct PersonView: View {
     let personId: String
     @State private var meetings: [PersonMeeting]?
     @State private var loadError: String?
-    @State private var selected: Set<String> = []
-    @State private var sortOrder = [KeyPathComparator(\PersonMeeting.sortDate, order: .reverse)]
     @State private var editing = false
     @State private var deleting: Person?
     @State private var merging: Person?
@@ -100,28 +102,26 @@ struct PersonView: View {
         if let person = store.person(personId) {
             VStack(alignment: .leading, spacing: 0) {
                 header(person)
-                    .padding(20)
-                Divider()
-                meetingsTable
-            }
-            .navigationTitle(person.name)
-            .toolbar {
-                ToolbarItem {
-                    Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
-                        .help("Edit the name, organizations and teams")
-                        .keyboardShortcut("e")
-                }
-                ToolbarItem {
-                    Menu {
-                        Button("Merge Into…") { merging = person }
-                        Divider()
-                        Button("Delete…", role: .destructive) { deleting = person }
-                    } label: {
-                        Label("More", systemImage: "ellipsis")
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 16)
+                if let meetings {
+                    MeetingTable(meetings: meetings.map {
+                        MeetingTable.Line(id: $0.meetingId, date: $0.sortDate, title: $0.sortTitle, project: $0.project,
+                                          minutes: $0.minutes, needsReview: $0.meetingStatus == "needs review")
+                    })
+                } else {
+                    Group {
+                        if let loadError {
+                            LoadFailed(title: "Couldn't Load the Meetings", error: loadError) { await loadMeetings() }
+                        } else {
+                            ProgressView()
+                        }
                     }
-                    .help("Merge or delete this person")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .navigationSplitViewColumnWidth(min: 320, ideal: 600)
             .sheet(isPresented: $editing) {
                 EditPersonSheet(person: person)
             }
@@ -142,79 +142,46 @@ struct PersonView: View {
     }
 
     private func header(_ person: Person) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
                 Text(initials(person.name))
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(textOnAccent(store.accent))
-                    .frame(width: 52, height: 52)
-                    .background(store.accentColor.gradient, in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(person.name).font(.title.weight(.semibold))
-                    if !person.subtitle.isEmpty {
-                        Text(person.subtitle).foregroundStyle(.secondary)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.accentFill, in: Circle())
+                    .accessibilityHidden(true)
+                PageHeader(title: person.name, subtitle: person.subtitle) {
+                    SquircleButton("pencil", help: "Edit the name, organizations and teams") { editing = true }
+                        .keyboardShortcut("e")
+                    SquircleMenu("ellipsis", help: "Merge or delete this person") {
+                        Button("Merge Into…") { merging = person }
+                        Divider()
+                        Button("Delete…", role: .destructive) { deleting = person }
                     }
                 }
             }
-            Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 4) {
-                GridRow {
-                    stat("Meetings", count(person.meetings, "meeting"))
-                    stat("Voice profile", voice(person))
-                    stat("Last heard", person.lastHeard ?? "never")
-                }
+            // side by side, or one under the other in a narrow pane
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 28) { stats(person) }
+                VStack(alignment: .leading, spacing: 8) { stats(person) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
         }
+    }
+
+    @ViewBuilder private func stats(_ person: Person) -> some View {
+        stat("Meetings", count(person.meetings, "meeting"))
+        stat("Voice profile", voice(person))
+        stat("Last heard", person.lastHeard ?? "never")
     }
 
     private func stat(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value)
+            Text(value).font(.system(size: 13, weight: .semibold))
         }
-    }
-
-    private var meetingsTable: some View {
-        Table(sortedMeetings, selection: $selected, sortOrder: $sortOrder) {
-            TableColumn("Date", value: \.sortDate) { Text($0.date ?? "").monospacedDigit() }
-                .width(min: 80, ideal: 90, max: 110)
-            TableColumn("Meeting", value: \.sortTitle) { m in
-                HStack {
-                    Text(m.title ?? m.meetingId)
-                    if m.meetingStatus == "needs review" {
-                        StageBadge(stage: .needsReview)
-                    }
-                }
-            }
-            TableColumn("Project") { Text($0.project ?? "").foregroundStyle(.secondary) }
-            TableColumn("Minutes") { m in
-                Text(m.minutes.map { String(format: "%.1f", $0) } ?? "").monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 50, ideal: 60, max: 70)
-        }
-        .contextMenu(forSelectionType: String.self) { ids in
-            if let id = ids.first {
-                Button("Open Meeting") { store.openMeeting(id) }
-            }
-        } primaryAction: { ids in
-            // a double click opens the meeting
-            if let id = ids.first { store.openMeeting(id) }
-        }
-        .overlay {
-            if meetings == nil {
-                if let loadError {
-                    LoadFailed(title: "Couldn't Load the Meetings", error: loadError) { await loadMeetings() }
-                } else {
-                    ProgressView()
-                }
-            } else if meetings?.isEmpty == true {
-                ContentUnavailableView("No Meetings Yet", systemImage: "calendar")
-            }
-        }
-    }
-
-    private var sortedMeetings: [PersonMeeting] {
-        (meetings ?? []).sorted(using: sortOrder)
+        .accessibilityElement(children: .combine)
     }
 
     private func voice(_ person: Person) -> String {
@@ -241,6 +208,8 @@ struct EditPersonSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Text("Edit Person").font(.title2.bold())
+                .padding([.horizontal, .top], 20)
             Form {
                 TextField("Name", text: $name)
                 ChipsField(label: "Organizations", values: $organizations, options: lookups?.organizations ?? [],
@@ -256,8 +225,10 @@ struct EditPersonSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.pill)
                     .keyboardShortcut(.cancelAction)
                 Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                    .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -325,6 +296,7 @@ struct MergePersonSheet: View {
     @State private var search = ""
     @State private var target: String?
     @State private var merging = false
+    @FocusState private var searching: Bool
 
     private var candidates: [Person] {
         let words = search.lowercased().split(separator: " ")
@@ -336,31 +308,36 @@ struct MergePersonSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Merge \(person.name) Into…").font(.headline)
+            Text("Merge \(person.name) Into…").font(.title2.bold())
             Text("\(person.name)'s voice entries, meetings, organizations and teams move to the person you pick, and \(person.name) is removed. Past transcripts and notes are updated with the new name.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Search", text: $search, prompt: Text("Name or organization"))
-            List(candidates, selection: $target) { p in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(p.name)
-                        Spacer()
-                        Text(count(p.meetings, "meeting")).foregroundStyle(.secondary)
+                .textFieldStyle(.plain)
+                .focused($searching)
+                .fieldBox(focused: searching)
+            Group {
+                if candidates.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                } else {
+                    RowStack(ids: candidates.map(\.personId), selection: $target) {
+                        ForEach(candidates) { p in
+                            RowStackRow(id: p.personId) { PersonRow(person: p) }
+                        }
                     }
-                    if !p.subtitle.isEmpty {
-                        Text(p.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    // the rows' boxes line up with the search field
+                    .padding(.horizontal, -10)
                 }
-                .tag(p.personId)
             }
             .frame(height: 260)
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.pill)
                     .keyboardShortcut(.cancelAction)
                 Button(merging ? "Merging…" : "Merge") { Task { await merge() } }
+                    .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(merging || store.person(target) == nil)
             }
@@ -407,7 +384,7 @@ struct ChipsField: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
+                            .background(Theme.track, in: Capsule())
                         }
                     }
                 }
@@ -491,42 +468,53 @@ struct ImportedView: View {
         Group {
             if let meeting {
                 VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        header
                         Label("Imported from Obsidian, with no recording", systemImage: "doc.text")
                             .foregroundStyle(.secondary)
                         if !meeting.people.isEmpty {
                             Text(meeting.people.joined(separator: ", "))
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    Divider()
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 12)
                     ScrollView {
                         Text(meeting.markdown ?? "The note is no longer in the vault.")
                             .font(.system(.body, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 20)
                     }
                 }
-            } else if let error {
-                LoadFailed(title: "Couldn't Load This Meeting", error: error) { await load() }
             } else {
-                ProgressView()
+                VStack(spacing: 0) {
+                    header
+                        .padding(.horizontal, 20)
+                        .padding(.top, 2)
+                    Group {
+                        if let error {
+                            LoadFailed(title: "Couldn't Load This Meeting", error: error) { await load() }
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle(store.meeting(meetingId)?.name ?? meetingId)
-        .navigationSubtitle([meeting?.date, meeting?.project].compactMap { $0 }.joined(separator: " · "))
-        .toolbar {
-            ToolbarItem {
-                Button { Task { await store.openInObsidian(meetingId) } } label: {
-                    Label("Open in Obsidian", systemImage: "arrow.up.forward.app")
-                }
-                .help("Open the note in Obsidian")
+        .task { await load() }
+    }
+
+    private var header: some View {
+        PageHeader(title: store.meeting(meetingId)?.name ?? meetingId,
+                   subtitle: [meeting?.date, meeting?.project].compactMap { $0 }.joined(separator: " · ")) {
+            SquircleButton("arrow.up.forward.app", help: "Open the note in Obsidian") {
+                Task { await store.openInObsidian(meetingId) }
             }
         }
-        .task { await load() }
     }
 
     private func load() async {

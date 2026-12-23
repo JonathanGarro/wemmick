@@ -12,6 +12,10 @@ struct NoteMarkdown: View {
     // the vault and obsidian could not open it. a flag rather than a closure, so a redraw of
     // the note's pane with the same text leaves this alone
     var linksTranscript = false
+    // what the page around the note already shows: properties to leave out, and names that a
+    // heading at the very top would only repeat
+    var hiddenProperties: Set<String> = []
+    var pageTitles: Set<String> = []
     // the text taken apart, again only when it changes rather than on every redraw
     @State private var parsed: (properties: [Property], blocks: [Block]) = ([], [])
     @State private var parsedText: String?
@@ -35,7 +39,9 @@ struct NoteMarkdown: View {
     // the margins come from the scroll view's content margins, set by the note's pane
     var body: some View {
         // until the cache catches up, such as on the first draw, parse here so nothing flashes blank
-        let (properties, blocks) = parsedText == text ? parsed : Self.parse(text)
+        let (allProperties, allBlocks) = parsedText == text ? parsed : Self.parse(text)
+        let properties = allProperties.filter { !hiddenProperties.contains($0.key) }
+        let blocks = repeatsTitle(allBlocks.first) ? Array(allBlocks.dropFirst()) : allBlocks
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if !properties.isEmpty { propertiesBox(properties) }
@@ -49,6 +55,11 @@ struct NoteMarkdown: View {
             .textSelection(.enabled)
         }
         .onChange(of: text, initial: true) { parse() }
+    }
+
+    private func repeatsTitle(_ block: Block?) -> Bool {
+        guard case .heading(1, let heading) = block else { return false }
+        return pageTitles.contains(heading.trimmingCharacters(in: .whitespaces))
     }
 
     private func parse() {
@@ -76,9 +87,10 @@ struct NoteMarkdown: View {
             }
         }
         .font(.system(size: size - 1))
-        .padding(14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .bottom) { Divider() }
         .padding(.bottom, 18)
     }
 
@@ -88,18 +100,21 @@ struct NoteMarkdown: View {
             Text("Empty").foregroundStyle(.tertiary)
         } else if p.key == "transcript", linksTranscript, p.values.count == 1, URL(string: p.values[0])?.scheme != nil {
             Button("Show transcript", action: openTranscript)
-                .buttonStyle(.link)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.accent)
                 .help("Show the transcript")
         } else if p.values.count == 1, let url = URL(string: p.values[0]), url.scheme == "file" {
             let name = url.deletingLastPathComponent().lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
             if linksTranscript, url.lastPathComponent == "transcript.md" {
                 Button(name, action: openTranscript)
-                    .buttonStyle(.link)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
                     .help("Show the transcript")
             } else {
                 // shown in finder rather than opened, since a note could name any file
                 Button(name) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                    .buttonStyle(.link)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
                     .help("Show \(url.path) in Finder")
             }
         } else {
@@ -110,8 +125,8 @@ struct NoteMarkdown: View {
                         Text(name)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .foregroundStyle(store.accentColor)
-                            .background(store.accentColor.opacity(0.12), in: Capsule())
+                            .foregroundStyle(Theme.accent)
+                            .background(Theme.accentSoft, in: Capsule())
                     } else {
                         Text(value)
                     }
@@ -242,7 +257,7 @@ struct NoteMarkdown: View {
     private func view(_ block: Block) -> some View {
         switch block {
         case .heading(let n, let s):
-            Text(Self.inline(s, accent: store.accentColor))
+            Text(Self.inline(s, accent: Theme.accent))
                 .font(.system(size: size * (n == 1 ? 1.75 : n == 2 ? 1.35 : n == 3 ? 1.15 : 1),
                               weight: n == 1 ? .bold : .semibold))
                 .padding(.top, n <= 2 ? 10 : 4)
@@ -250,11 +265,11 @@ struct NoteMarkdown: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let checked {
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(checked ? store.accentColor : .secondary)
+                        .foregroundStyle(checked ? Theme.accent : .secondary)
                 } else {
                     Text(["•", "◦", "▪"][level % 3]).foregroundStyle(.secondary)
                 }
-                Text(Self.inline(s, accent: store.accentColor))
+                Text(Self.inline(s, accent: Theme.accent))
                     .strikethrough(checked == true, color: .secondary)
                     .foregroundStyle(checked == true ? .secondary : .primary)
             }
@@ -262,25 +277,25 @@ struct NoteMarkdown: View {
         case .numbered(let level, let n, let s):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(n).").foregroundStyle(.secondary).monospacedDigit()
-                Text(Self.inline(s, accent: store.accentColor))
+                Text(Self.inline(s, accent: Theme.accent))
             }
             .padding(.leading, CGFloat(level) * 20 + 4)
         case .quote(let s):
-            Text(Self.inline(s, accent: store.accentColor))
+            Text(Self.inline(s, accent: Theme.accent))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
-                .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 3) }
+                .overlay(alignment: .leading) { Capsule().fill(Theme.accent).frame(width: 3) }
         case .rule:
             Divider().padding(.vertical, 6)
         case .paragraph(let s):
-            Text(Self.inline(s, accent: store.accentColor)).lineSpacing(2)
+            Text(Self.inline(s, accent: Theme.accent)).lineSpacing(2)
         case .code(let s):
             Text(s)
                 .font(.system(size: size - 1, design: .monospaced))
                 .lineSpacing(3)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+                .background(Theme.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 

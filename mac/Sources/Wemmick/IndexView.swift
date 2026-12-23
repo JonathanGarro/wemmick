@@ -9,22 +9,22 @@ struct ProjectList: View {
     // WEMMICK_NEW opens the sheet at launch, for checking it from the command line
     @State private var adding = ProcessInfo.processInfo.environment["WEMMICK_NEW"] != nil
 
-    private struct Group: Identifiable {
+    private struct StatusGroup: Identifiable {
         let id: String
         let projects: [Project]
     }
 
     // a section for each status, in the order they're picked from, then projects with none,
     // then names typed into the app that have no note
-    private var groups: [Group] {
+    private var groups: [StatusGroup] {
         guard let index = store.projectIndex else { return [] }
         let words = search.lowercased().split(separator: " ")
         let shown = index.projects.filter { p in words.allSatisfy { p.name.lowercased().contains($0) } }
         var found = index.statuses.map { status in
-            Group(id: status, projects: shown.filter { $0.note == true && $0.status?.lowercased() == status.lowercased() })
+            StatusGroup(id: status, projects: shown.filter { $0.note == true && $0.status?.lowercased() == status.lowercased() })
         }
-        found.append(Group(id: "No Status", projects: shown.filter { $0.note == true && $0.status == nil }))
-        found.append(Group(id: "No Note", projects: shown.filter { $0.note != true }))
+        found.append(StatusGroup(id: "No Status", projects: shown.filter { $0.note == true && $0.status == nil }))
+        found.append(StatusGroup(id: "No Note", projects: shown.filter { $0.note != true }))
         return found.filter { !$0.projects.isEmpty }
     }
 
@@ -32,34 +32,36 @@ struct ProjectList: View {
         @Bindable var store = store
         // counted once here, rather than searching every meeting for every row
         let counts = Dictionary(grouping: store.meetings.compactMap { $0.project?.lowercased() }, by: { $0 }).mapValues(\.count)
-        List(selection: $store.projectSelection) {
-            ForEach(groups) { group in
-                SwiftUI.Section("\(group.id) (\(group.projects.count))") {
-                    ForEach(group.projects, id: \.name) { p in
-                        IndexRow(name: p.name, meetings: counts[p.name.lowercased()] ?? 0).tag(p.name)
+        let groups = self.groups
+        VStack(spacing: 0) {
+            ListHeader(title: "Projects", subtitle: count(Double(store.projectIndex?.projects.count ?? 0), "project")) {
+                SquircleButton("plus", help: "Make a project note in Obsidian") { adding = true }
+            }
+            ListSearch(text: $search, prompt: "Project name")
+            if groups.isEmpty {
+                Group {
+                    if store.projectIndex == nil {
+                        IndexLoading(what: "Projects") { await store.loadProjects() }
+                    } else if !search.isEmpty {
+                        ContentUnavailableView.search(text: search)
+                    } else {
+                        ContentUnavailableView("No Projects Yet", systemImage: "folder",
+                                               description: Text("New Project makes a note in your project index folder."))
                     }
                 }
-            }
-        }
-        // the list sometimes measures its rows too short without this
-        .environment(\.defaultMinListRowHeight, 32)
-        .overlay {
-            if store.projectIndex == nil {
-                IndexLoading(what: "Projects") { await store.loadProjects() }
-            } else if groups.isEmpty {
-                if !search.isEmpty { ContentUnavailableView.search(text: search) }
-                else { ContentUnavailableView("No Projects Yet", systemImage: "folder",
-                                              description: Text("New Project makes a note in your project index folder.")) }
-            }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) { ListSearch(text: $search, prompt: "Project name") }
-        .navigationTitle("Projects")
-        .navigationSubtitle(count(Double(store.projectIndex?.projects.count ?? 0), "project"))
-        .navigationSplitViewColumnWidth(min: 240, ideal: 290)
-        .toolbar {
-            ToolbarItem {
-                Button { adding = true } label: { Label("New Project", systemImage: "plus") }
-                    .help("Make a project note in Obsidian")
+                .frame(maxHeight: .infinity)
+            } else {
+                RowStack(ids: groups.flatMap(\.projects).map(\.name), selection: $store.projectSelection) {
+                    ForEach(groups) { group in
+                        GroupHeader("\(group.id) (\(group.projects.count))")
+                            .padding(.horizontal, 10)
+                            .padding(.top, 10)
+                            .padding(.bottom, 2)
+                        ForEach(group.projects, id: \.name) { p in
+                            RowStackRow(id: p.name) { IndexRow(name: p.name, meetings: counts[p.name.lowercased()] ?? 0) }
+                        }
+                    }
+                }
             }
         }
         .sheet(isPresented: $adding) { NewProjectSheet() }
@@ -79,26 +81,30 @@ struct TopicList: View {
 
     var body: some View {
         @Bindable var store = store
-        List(shown, id: \.name, selection: $store.topicSelection) { t in
-            IndexRow(name: t.name, meetings: t.meetings.count).tag(t.name)
-        }
-        .overlay {
-            if store.topics == nil {
-                IndexLoading(what: "Topics") { await store.loadTopics() }
-            } else if shown.isEmpty {
-                if !search.isEmpty { ContentUnavailableView.search(text: search) }
-                else { ContentUnavailableView("No Topics Yet", systemImage: "tag",
-                                              description: Text("New Topic makes a note in your topics folder.")) }
+        let shown = self.shown
+        VStack(spacing: 0) {
+            ListHeader(title: "Topics", subtitle: count(Double(store.topics?.count ?? 0), "topic")) {
+                SquircleButton("plus", help: "Make a topic note in Obsidian") { adding = true }
             }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) { ListSearch(text: $search, prompt: "Topic name") }
-        .navigationTitle("Topics")
-        .navigationSubtitle(count(Double(store.topics?.count ?? 0), "topic"))
-        .navigationSplitViewColumnWidth(min: 240, ideal: 290)
-        .toolbar {
-            ToolbarItem {
-                Button { adding = true } label: { Label("New Topic", systemImage: "plus") }
-                    .help("Make a topic note in Obsidian")
+            ListSearch(text: $search, prompt: "Topic name")
+            if shown.isEmpty {
+                Group {
+                    if store.topics == nil {
+                        IndexLoading(what: "Topics") { await store.loadTopics() }
+                    } else if !search.isEmpty {
+                        ContentUnavailableView.search(text: search)
+                    } else {
+                        ContentUnavailableView("No Topics Yet", systemImage: "tag",
+                                               description: Text("New Topic makes a note in your topics folder."))
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                RowStack(ids: shown.map(\.name), selection: $store.topicSelection) {
+                    ForEach(shown, id: \.name) { t in
+                        RowStackRow(id: t.name) { IndexRow(name: t.name, meetings: t.meetings.count) }
+                    }
+                }
             }
         }
         .sheet(isPresented: $adding) { NewTopicSheet() }
@@ -111,18 +117,17 @@ private struct IndexRow: View {
     let meetings: Int
 
     var body: some View {
-        // one line, since a list with sections cuts taller rows off at one line's height
-        HStack {
-            Text(name).font(.body.weight(.medium)).lineLimit(1)
+        HStack(alignment: .firstTextBaseline) {
+            Text(name).font(.headline).lineLimit(1)
             Spacer()
             if meetings > 0 {
                 Text("\(meetings)")
                     .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .rowSecondary()
+                    .accessibilityLabel(count(Double(meetings), "meeting"))
                     .help(count(Double(meetings), "meeting"))
             }
         }
-        .padding(.vertical, 3)
         .help(name)
     }
 }
@@ -151,36 +156,50 @@ struct ProjectView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(project.name).font(.title.weight(.semibold)).textSelection(.enabled)
+                PageHeader(title: project.name) {
+                    OpenInObsidian(kind: "projects", name: project.name).disabled(project.note != true)
+                }
                 if project.note == true {
-                    Picker("Status", selection: Binding(
-                        get: { statuses.first { $0.lowercased() == project.status?.lowercased() } ?? "" },
-                        set: { new in Task { await store.setStatus(new, of: project) } })) {
-                        if project.status == nil { Text("None").tag("") }
-                        ForEach(statuses, id: \.self) { Text($0).tag($0) }
-                    }
-                    .fixedSize()
-                    .help("Saved in the project's note")
+                    statusMenu
                 } else {
-                    HStack {
-                        Text("This name was typed into Wemmick and has no note in Obsidian.")
-                            .foregroundStyle(.secondary)
-                        Button("Create Note…") { adding = true }
+                    Notice(text: "This name was typed into Wemmick and has no note in Obsidian.",
+                           systemImage: "doc.badge.plus", tint: .secondary) {
+                        Button("Create Note…") { adding = true }.buttonStyle(.pill)
                     }
                 }
             }
-            .padding(20)
-            Divider()
-            IndexMeetings(meetings: store.meetings(in: project.name), showsProject: false,
-                          empty: "Meetings filed under this project show here.")
+            .padding(.horizontal, 20)
+            .padding(.top, 2)
+            .padding(.bottom, 16)
+            MeetingTable(meetings: store.meetings(in: project.name).map(MeetingTable.Line.init), showsProject: false,
+                         empty: "Meetings filed under this project show here.")
         }
-        .navigationTitle(project.name)
-        .toolbar {
-            // there even with no note to open, since with no button here the list's + would move
-            // over to this side
-            ToolbarItem { OpenInObsidian(kind: "projects", name: project.name).disabled(project.note != true) }
-        }
+        .navigationSplitViewColumnWidth(min: 320, ideal: 600)
         .sheet(isPresented: $adding) { NewProjectSheet(name: project.name) }
+    }
+
+    private var statusMenu: some View {
+        let status = statuses.first { $0.lowercased() == project.status?.lowercased() } ?? ""
+        return Menu {
+            Picker("Status", selection: Binding(
+                get: { status },
+                set: { new in Task { await store.setStatus(new, of: project) } })) {
+                if project.status == nil { Text("None").tag("") }
+                ForEach(statuses, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 5) {
+                Text("Status").foregroundStyle(.secondary)
+                Text(status.isEmpty ? project.status ?? "None" : status)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.pill)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Saved in the project's note")
     }
 }
 
@@ -191,14 +210,14 @@ struct TopicView: View {
     var body: some View {
         let ids = Set(topic.meetings)
         VStack(alignment: .leading, spacing: 0) {
-            Text(topic.name).font(.title.weight(.semibold)).textSelection(.enabled)
-                .padding(20)
-            Divider()
-            IndexMeetings(meetings: store.meetings.filter { ids.contains($0.meetingId) }, showsProject: true,
-                          empty: "Meetings whose note has this topic show here.")
+            PageHeader(title: topic.name) { OpenInObsidian(kind: "topics", name: topic.name) }
+                .padding(.horizontal, 20)
+                .padding(.top, 2)
+                .padding(.bottom, 16)
+            MeetingTable(meetings: store.meetings.filter { ids.contains($0.meetingId) }.map(MeetingTable.Line.init),
+                         empty: "Meetings whose note has this topic show here.")
         }
-        .navigationTitle(topic.name)
-        .toolbar { ToolbarItem { OpenInObsidian(kind: "topics", name: topic.name) } }
+        .navigationSplitViewColumnWidth(min: 320, ideal: 600)
     }
 }
 
@@ -208,56 +227,156 @@ private struct OpenInObsidian: View {
     let name: String
 
     var body: some View {
-        Button { Task { await store.openInObsidian(kind, name) } } label: {
-            Label("Open in Obsidian", systemImage: "arrow.up.forward.app")
+        SquircleButton("arrow.up.forward.app", help: "Open the note in Obsidian, where you can rename or delete it") {
+            Task { await store.openInObsidian(kind, name) }
         }
-        .help("Open the note in Obsidian, where you can rename or delete it")
     }
 }
 
-private struct IndexMeetings: View {
+// the meetings on a person's, project's or topic's page, sorted by a click on a column's name
+struct MeetingTable: View {
+    struct Line: Identifiable {
+        let id: String
+        let date: String
+        let title: String
+        let project: String?
+        let minutes: Double?
+        let needsReview: Bool
+    }
+
+    private enum Column { case date, title }
+
     @Environment(Store.self) private var store
-    let meetings: [Meeting]
-    let showsProject: Bool
-    let empty: String
-    @State private var selected: Set<String> = []
-    @State private var sortOrder = [KeyPathComparator(\Meeting.sortDate, order: .reverse)]
+    let meetings: [Line]
+    var showsProject = true
+    var empty: String?
+    @State private var selected: String?
+    @State private var column = Column.date
+    @State private var ascending = false
+    // too little room for columns, so the date and minutes go under the title
+    @State private var narrow = false
+
+    private static let dateWidth: CGFloat = 84
+    private static let minutesWidth: CGFloat = 56
+
+    private var sorted: [Line] {
+        meetings.sorted { a, b in
+            let order = column == .date ? a.date.compare(b.date) : a.title.localizedStandardCompare(b.title)
+            return order == (ascending ? .orderedAscending : .orderedDescending)
+        }
+    }
 
     var body: some View {
-        Table(meetings.sorted(using: sortOrder), selection: $selected, sortOrder: $sortOrder) {
-            TableColumn("Date", value: \.sortDate) { Text($0.date ?? "").monospacedDigit() }
-                .width(min: 80, ideal: 90, max: 110)
-            TableColumn("Meeting", value: \.name) { m in
-                HStack {
-                    Text(m.name)
-                    if m.needsReview { StageBadge(stage: .needsReview) }
+        if meetings.isEmpty {
+            ContentUnavailableView("No Meetings Yet", systemImage: "calendar", description: empty.map { Text($0) })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let sorted = self.sorted
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    heading("Date", .date).frame(width: narrow ? nil : Self.dateWidth, alignment: .leading)
+                    heading("Meeting", .title)
+                    Spacer(minLength: 0)
+                    if !narrow {
+                        GroupHeader("Minutes").fixedSize().frame(width: Self.minutesWidth, alignment: .trailing)
+                    }
                 }
-            }
-            if showsProject {
-                TableColumn("Project") { Text($0.project ?? "").foregroundStyle(.secondary) }
-            }
-            TableColumn("Minutes") { m in
-                Text(m.minutes.map { String(format: "%.1f", $0) } ?? "").monospacedDigit()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 50, ideal: 60, max: 70)
-        }
-        .contextMenu(forSelectionType: String.self) { ids in
-            if let id = ids.first { Button("Open Meeting") { store.openMeeting(id) } }
-        } primaryAction: { ids in
-            // a double click opens the meeting
-            if let id = ids.first { store.openMeeting(id) }
-        }
-        .overlay {
-            if meetings.isEmpty {
-                ContentUnavailableView("No Meetings Yet", systemImage: "calendar", description: Text(empty))
+                .padding(.horizontal, 20)
+                .padding(.bottom, 6)
+                RowStack(ids: sorted.map(\.id), selection: $selected) {
+                    ForEach(sorted) { m in
+                        RowStackRow(id: m.id) { row(m) }
+                            // a double click opens it, on the second press. a two-tap gesture misses some,
+                            // since the first click redraws the row
+                            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+                                if let e = NSApp.currentEvent, e.type == .leftMouseDown, e.clickCount == 2 {
+                                    store.openMeeting(m.id)
+                                }
+                            })
+                            .accessibilityAction(named: "Open Meeting") { store.openMeeting(m.id) }
+                            .contextMenu { Button("Open Meeting") { store.openMeeting(m.id) } }
+                    }
+                }
+                .onGeometryChange(for: Bool.self) { $0.size.width < 440 } action: { narrow = $0 }
+                // return opens the selected meeting, like a double click
+                .onKeyPress(.return) {
+                    guard let selected else { return .ignored }
+                    store.openMeeting(selected)
+                    return .handled
+                }
             }
         }
     }
+
+    private func heading(_ text: String, _ value: Column) -> some View {
+        let on = column == value
+        return Button {
+            // dates start with the newest, titles with a
+            ascending = on ? !ascending : value == .title
+            column = value
+        } label: {
+            HStack(spacing: 4) {
+                GroupHeader(text)
+                Image(systemName: ascending ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+                    .opacity(on ? 1 : 0)
+            }
+            .fixedSize()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Sort by \(text.lowercased())")
+        .accessibilityLabel(text)
+        .accessibilityValue(on ? (ascending ? "Sorted ascending" : "Sorted descending") : "")
+    }
+
+    private func row(_ m: Line) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if !narrow {
+                Text(m.date).font(.subheadline.monospacedDigit()).rowSecondary()
+                    .frame(width: Self.dateWidth, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if m.needsReview {
+                    // the badge goes under the title when there's no room beside it
+                    ViewThatFits(in: .horizontal) {
+                        HStack { title(m); StageBadge(stage: .needsReview) }
+                        VStack(alignment: .leading, spacing: 3) { title(m); StageBadge(stage: .needsReview) }
+                    }
+                } else {
+                    title(m)
+                }
+                if narrow {
+                    Text([m.date, minutes(m).isEmpty ? "" : "\(minutes(m)) min"].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.subheadline.monospacedDigit()).rowSecondary().lineLimit(1)
+                }
+                if showsProject, let project = m.project, !project.isEmpty {
+                    Text(project).font(.subheadline).rowSecondary().lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if !narrow {
+                Text(minutes(m))
+                    .font(.subheadline.monospacedDigit()).rowSecondary()
+                    .frame(width: Self.minutesWidth, alignment: .trailing)
+            }
+        }
+        .help(m.title)
+    }
+
+    private func minutes(_ m: Line) -> String { m.minutes.map { String(format: "%.1f", $0) } ?? "" }
+
+    private func title(_ m: Line) -> some View {
+        Text(m.title).font(.headline).lineLimit(1)
+    }
 }
 
-private extension Meeting {
-    var sortDate: String { date ?? "" }
+private extension MeetingTable.Line {
+    init(_ m: Meeting) {
+        self.init(id: m.meetingId, date: m.date ?? "", title: m.name, project: m.project, minutes: m.minutes,
+                  needsReview: m.needsReview)
+    }
 }
 
 struct NewProjectSheet: View {
@@ -313,7 +432,7 @@ private struct NewNoteSheet<Extra: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.headline)
+            Text(title).font(.title2.bold())
                 .padding([.horizontal, .top], 20)
             Form {
                 TextField("Name", text: $name).focused($focused)
@@ -328,8 +447,10 @@ private struct NewNoteSheet<Extra: View>: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.pill)
                     .keyboardShortcut(.cancelAction)
                 Button(saving ? "Creating…" : "Create") { Task { await save() } }
+                    .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(saving || typed.isEmpty)
             }

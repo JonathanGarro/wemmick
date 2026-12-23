@@ -3,6 +3,7 @@ import SwiftUI
 struct NoteView: View {
     @Environment(Store.self) private var store
     let meetingId: String
+    let about: String
     @Binding var tab: Tab
     @State private var note: Note?
     @State private var lookups: Lookups?
@@ -41,34 +42,23 @@ struct NoteView: View {
     @Environment(\.collapseSidebar) private var collapseSidebar
     // where the note starts in the window
     @State private var noteLeft: CGFloat = 0
+    // too narrow for the vault notice's button to sit beside its words
+    @State private var narrow = false
     // the meeting's least width beside the side pane, as its column in ContentView has
     static let meetingMin: CGFloat = 300
 
     var body: some View {
-        Group {
-            if let job {
-                VStack(spacing: 12) {
-                    ProgressView(value: job.status == "processing" ? job.progress : nil)
-                        .frame(width: 260)
-                    Text(job.step ?? "Waiting to write the note")
-                        .foregroundStyle(.secondary)
-                }
-            } else if let note, !note.exists {
-                writeForm
-            } else if note != nil {
-                editor
-            } else if let loadError {
-                LoadFailed(title: "Couldn't Load the Note", error: loadError) { await load() }
-            } else {
-                ProgressView()
+        VStack(spacing: 0) {
+            MeetingHeader(meetingId: meetingId, about: about, tab: $tab) {
+                if note?.exists == true && job == nil { actions }
             }
+            page
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { narrow = $0 }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .toolbar {
-            ToolbarItem { TabPicker(tab: $tab) }
-            ToolbarSpacer(.flexible)
-            if note?.exists == true && job == nil { toolbar }
-        }
+        // no least height of its own: a tall header in a narrow pane would push the window's
+        // content off the top
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         // cmd+s saves right away, autosave does it anyway
         .background {
             Button("Save") { Task { await flush() } }
@@ -77,15 +67,30 @@ struct NoteView: View {
                 .allowsHitTesting(false)
         }
         .inspector(isPresented: $showChanges) {
-            // the toolbar's Changes and To-dos buttons pick what it shows. with no to-do app,
-            // it's only the changes
+            // the Changes and To-dos buttons pick what it shows. with no to-do app, it's only
+            // the changes
+            let shown = store.todoApp != nil ? inspectorTab : .changes
             VStack(spacing: 0) {
-                switch store.todoApp != nil ? inspectorTab : .changes {
-                case .changes: DiffView(diff: diff, error: diffError) { await loadDiff() }
+                HStack {
+                    Text(shown.rawValue)
+                        .font(.system(size: 15, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    SquircleButton("xmark", help: "Close") { showChanges = false }
+                }
+                .padding(.leading, 14)
+                .padding([.top, .trailing], 10)
+                switch shown {
+                case .changes:
+                    DiffView(diff: diff, error: diffError) { await loadDiff() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .todos: todos
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.track))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding([.horizontal, .bottom], 10)
             .modifier(InspectorFit(noteLeft: noteLeft))
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { noteLeft = $0 }
@@ -135,68 +140,68 @@ struct NoteView: View {
         }
     }
 
+    @ViewBuilder private var page: some View {
+        if let job {
+            VStack(spacing: 12) {
+                ProgressView(value: job.status == "processing" ? job.progress : nil)
+                    .frame(width: 260)
+                Text(job.step ?? "Waiting to write the note")
+                    .foregroundStyle(.secondary)
+            }
+        } else if let note, !note.exists {
+            writeForm
+        } else if note != nil {
+            editor
+        } else if let loadError {
+            LoadFailed(title: "Couldn't Load the Note", error: loadError) { await load() }
+        } else {
+            ProgressView()
+        }
+    }
+
     // the note
 
     private var editor: some View {
         VStack(spacing: 0) {
-            if let banner = vaultBanner {
-                HStack {
-                    Image(systemName: banner.icon)
-                    Text(banner.text)
-                    Spacer()
-                    if note?.vault == "conflict" {
-                        Button("Use Obsidian Version") { confirmPull = true }
+            VStack(alignment: .leading, spacing: 8) {
+                if let banner = vaultBanner {
+                    Notice(text: banner.text, systemImage: banner.icon, tint: banner.tint) {
+                        if note?.vault == "conflict", !narrow { pullButton }
                     }
+                    if note?.vault == "conflict", narrow { pullButton }
                 }
-                .font(.callout)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(banner.tint.opacity(0.12))
-                Divider()
-            }
-            HStack(spacing: 10) {
-                Picker("Show", selection: $mode) {
-                    Image(systemName: "eye").help("Formatted").accessibilityLabel("Formatted").tag(NoteMode.preview)
-                    Image(systemName: "chevron.left.forwardslash.chevron.right").help("Markdown, to edit")
-                        .accessibilityLabel("Markdown").tag(NoteMode.source)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help(mode == .preview ? "Showing the note formatted, switch to markdown to edit it" : "Editing the markdown")
-                // in a narrow pane the project field keeps its room: the text size slider goes
-                // first, then the status shortens
-                projectField
-                    .layoutPriority(1)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        textSizeSlider
+                HStack(spacing: 10) {
+                    // in a narrow pane the project field keeps its room: the text size slider goes
+                    // first, then the status shortens
+                    projectField
+                        .layoutPriority(1)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            textSizeSlider
+                            statusText
+                        }
                         statusText
                     }
-                    statusText
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                if let choices = lookups?.topics { topicsRow(choices) }
             }
-            .padding(.top, 8)
-            .padding(.bottom, lookups?.topics == nil ? 8 : 4)
+            .padding(.bottom, 12)
             .modifier(NoteColumn(scrolls: false))
-            .background(.bar)
-            if let choices = lookups?.topics {
-                topicsRow(choices)
-                    .padding(.bottom, 8)
-                    .modifier(NoteColumn(scrolls: false))
-                    .background(.bar)
-            }
-            Divider()
             switch mode {
             case .preview:
-                NoteMarkdown(text: text, size: textSize, linksTranscript: true)
-                    .modifier(NoteColumn(scrolls: true))
+                NoteMarkdown(text: text, size: textSize, linksTranscript: true,
+                             // these are in the bar above, where they can be changed
+                             hiddenProperties: lookups?.topics == nil ? ["project"] : ["project", "topics"],
+                             pageTitles: [meetingId, store.meeting(meetingId)?.name ?? meetingId])
+                    .modifier(NoteColumn(scrolls: true, top: 4))
             case .source:
                 TextEditor(text: $text)
                     .font(.system(size: textSize, design: .monospaced))
                     .scrollContentBackground(.hidden)
-                    .modifier(NoteColumn(scrolls: true))
+                    // the editor ignores content margins, and insets its text by 5 points itself
+                    .padding(.horizontal, -5)
+                    .modifier(NoteColumn(scrolls: false))
             }
         }
         // links in the note open meetings here, web pages, obsidian and to-dos, and nothing else
@@ -217,6 +222,11 @@ struct NoteView: View {
                 .opacity(0)
                 .allowsHitTesting(false)
         }
+    }
+
+    private var pullButton: some View {
+        Button("Use Obsidian Version") { confirmPull = true }
+            .buttonStyle(.pill)
     }
 
     private var statusText: some View {
@@ -255,7 +265,7 @@ struct NoteView: View {
 
     private var vaultBanner: (text: String, icon: String, tint: Color)? {
         switch note?.vault {
-        case "pulled": ("Updated from the copy in Obsidian, which is now the master.", "arrow.down.circle", .blue)
+        case "pulled": ("Updated from the copy in Obsidian, which is now the master.", "arrow.down.circle", Theme.accent)
         case "app-ahead": ("Changed here since it was sent. Send again to update Obsidian.", "arrow.up.circle", .orange)
         case "conflict": ("Both this note and the Obsidian copy changed since it was sent.", "exclamationmark.triangle", .red)
         case "missing": ("The copy in Obsidian is gone. Send again to put it back.", "questionmark.circle", .orange)
@@ -263,79 +273,66 @@ struct NoteView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItemGroup {
-            if obsidian || sent {
-                Button { Task { await store.openInObsidian(meetingId) } } label: {
-                    Label("Open in Obsidian", systemImage: "arrow.up.forward.app")
-                }
-                .disabled(!sent)
-                .help(sent ? "Open the note in Obsidian" : "Send the note first")
+    // beside the tabs. toggles are filled while on
+    @ViewBuilder private var actions: some View {
+        let source = mode == .source
+        SquircleButton("chevron.left.forwardslash.chevron.right",
+                       help: source ? "Editing the markdown, click to show the note formatted" : "Showing the note formatted, click to edit the markdown",
+                       fill: source ? Theme.accentFill : nil) { mode = source ? .preview : .source }
+            .accessibilityLabel("Markdown")
+            .accessibilityAddTraits(source ? .isSelected : [])
+        if obsidian || sent {
+            SquircleButton("arrow.up.forward.app", help: sent ? "Open the note in Obsidian" : "Send the note first") {
+                Task { await store.openInObsidian(meetingId) }
             }
+            .accessibilityLabel("Open in Obsidian")
+            .disabled(!sent)
         }
-
-        // gaps, so these are separate buttons rather than one control
-        ToolbarSpacer(.fixed)
-
-        ToolbarItemGroup {
-            // toggles, so the one whose pane is open shows as pressed
-            Toggle(isOn: inspectorShowing(.changes)) {
-                Label("Changes", systemImage: "plus.forwardslash.minus")
-            }
-            .toggleStyle(.button)
-            .help("Show what changed")
+        paneToggle(.changes, "plus.forwardslash.minus", help: "Show what changed")
+        if store.todoApp != nil {
+            paneToggle(.todos, "checklist", help: "Find your to-dos in the transcript and send them to \(store.todoAppName)")
         }
-
-        ToolbarSpacer(.fixed)
-
-        ToolbarItemGroup {
-            if store.todoApp != nil {
-                Toggle(isOn: inspectorShowing(.todos)) {
-                    Label("To-dos", systemImage: "checklist")
-                }
-                .toggleStyle(.button)
-                .help("Find your to-dos in the transcript and send them to \(store.todoAppName)")
-            }
-
-            Menu {
-                // rewriting can switch the note to another template
-                Menu("Rewrite Note") {
-                    ForEach(lookups?.templates ?? [], id: \.self) { name in
-                        Button(name == note?.template ? "\(name) (current)" : name) {
-                            template = name
-                            confirmRewrite = true
-                        }
+        SquircleMenu("ellipsis", help: "More actions for the note") {
+            // rewriting can switch the note to another template
+            Menu("Rewrite Note") {
+                ForEach(lookups?.templates ?? [], id: \.self) { name in
+                    Button(name == note?.template ? "\(name) (current)" : name) {
+                        template = name
+                        confirmRewrite = true
                     }
                 }
-                if note?.edited != nil && !sent {
-                    Button("Discard My Edits…") { confirmDiscard = true }
-                }
-                Divider()
-                Button("Copy Note") { store.copy(text, "note") }
-                Button("Export Note…") { export() }
-                Button("Show in Finder") { Task { await store.reveal(meetingId) } }
-            } label: {
-                Label("More", systemImage: "ellipsis.circle")
             }
-            .help("More actions for the note")
-
-            if obsidian {
-                Button { requestSend() } label: {
-                    Label(sent ? "Send Again" : "Send to Obsidian", systemImage: "paperplane")
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .help("Save the note into the meeting notes folder")
-            } else if note?.archived == nil {
-                Button { requestSend() } label: {
-                    Label("Mark Done", systemImage: "checkmark.circle")
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .help("Move the meeting to the Archive. Export Note in the More menu saves the note as a file")
+            if note?.edited != nil && !sent {
+                Button("Discard My Edits…") { confirmDiscard = true }
             }
+            Divider()
+            Button("Copy Note") { store.copy(text, "note") }
+            Button("Export Note…") { export() }
+            Button("Show in Finder") { Task { await store.reveal(meetingId) } }
         }
+        if obsidian {
+            Button { requestSend() } label: {
+                Label(sent ? "Send Again" : "Send to Obsidian", systemImage: "paperplane")
+            }
+            .buttonStyle(.primary)
+            .keyboardShortcut(.return, modifiers: [.command, .shift])
+            .help("Save the note into the meeting notes folder")
+        } else if note?.archived == nil {
+            Button { requestSend() } label: {
+                Label("Mark Done", systemImage: "checkmark.circle")
+            }
+            .buttonStyle(.primary)
+            .keyboardShortcut(.return, modifiers: [.command, .shift])
+            .help("Move the meeting to the Archive. Export Note in the More menu saves the note as a file")
+        }
+    }
+
+    private func paneToggle(_ tab: InspectorTab, _ systemImage: String, help: String) -> some View {
+        let showing = inspectorShowing(tab)
+        let on = showing.wrappedValue
+        return SquircleButton(systemImage, help: help, fill: on ? Theme.accentFill : nil) { showing.wrappedValue.toggle() }
+            .accessibilityLabel(tab.rawValue)
+            .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     // on when the pane is open on that tab. turning one on switches the pane to it, and
@@ -357,13 +354,16 @@ struct NoteView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if !looking {
                     if !sentTodos.isEmpty {
-                        Text("Sent to \(store.todoAppName)").font(.headline)
+                        GroupHeader("Sent to \(store.todoAppName)")
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(sentTodos, id: \.thingsId) { t in
                                 let app = Store.todoApps[t.app ?? "things"] ?? "the to-do app"
                                 VStack(alignment: .leading, spacing: 1) {
                                     if let url = t.link.flatMap(URL.init(string:)) {
-                                        Link(t.title, destination: url)
+                                        Link(destination: url) {
+                                            Text(t.title).multilineTextAlignment(.leading)
+                                        }
+                                        .foregroundStyle(Theme.accent)
                                             .help("Open in \(app)")
                                     } else {
                                         Text(t.title)
@@ -416,27 +416,43 @@ struct NoteView: View {
     // writing a note
 
     private var writeForm: some View {
-        Form {
-            Section {
-                projectField
-                Picker("Model", selection: $backend) {
-                    Text("Local").tag("local")
-                    Text("Claude").tag("claude")
-                        .disabled(lookups?.claudeReady != true)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                    GridRow {
+                        Text("Project").foregroundStyle(.secondary)
+                        projectField
+                    }
+                    GridRow {
+                        Text("Model").foregroundStyle(.secondary)
+                        Picker("Model", selection: $backend) {
+                            Text("Local").tag("local")
+                            Text("Claude").tag("claude")
+                                .disabled(lookups?.claudeReady != true)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    GridRow {
+                        Text("Template").foregroundStyle(.secondary)
+                        Picker("Template", selection: $template) {
+                            ForEach(lookups?.templates ?? [], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
                 }
-                Picker("Template", selection: $template) {
-                    ForEach(lookups?.templates ?? [], id: \.self) { Text($0).tag($0) }
-                }
-            } footer: {
                 Text(lookups?.claudeReady == true ? "Claude reads the transcript text only, never the audio."
                      : "Add your Anthropic API key in Settings to use Claude.")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+                Button("Write Note") { Task { await write() } }
+                    .buttonStyle(.primary)
             }
-            Button("Write Note") { Task { await write() } }
-                .buttonStyle(.borderedProminent)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
         }
-        .formStyle(.grouped)
-        .frame(maxWidth: 520)
+        .modifier(NoteColumn(scrolls: true, top: 4))
     }
 
     @ViewBuilder
@@ -459,16 +475,10 @@ struct NoteView: View {
                 .foregroundStyle(.secondary)
                 .help("Clear the project")
             }
-            .font(.callout.weight(.medium))
-            .foregroundStyle(store.accentColor)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(store.accentColor.opacity(0.15), in: Capsule())
-            .frame(maxWidth: 340, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+            .noteChip()
         } else {
             TextField("Project", text: $project, prompt: Text("Search projects"))
-                .frame(minWidth: 140, maxWidth: 340)
+                .textFieldStyle(.plain)
                 .focused($projectFocused)
                 .textInputSuggestions {
                     ForEach(matchingProjects, id: \.name) { p in
@@ -487,6 +497,8 @@ struct NoteView: View {
                     project = note?.project ?? ""
                     projectPicked = !project.isEmpty
                 }
+                .fieldBox(focused: projectFocused)
+                .frame(minWidth: 140, maxWidth: 280)
         }
     }
 
@@ -504,11 +516,7 @@ struct NoteView: View {
                     .foregroundStyle(.secondary)
                     .help("Remove this topic")
                 }
-                .font(.callout)
-                .foregroundStyle(store.accentColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3)
-                .background(store.accentColor.opacity(0.15), in: Capsule())
+                .noteChip()
             }
             Menu {
                 ForEach(choices.filter { !chosen.contains($0) }, id: \.self) { topic in
@@ -518,7 +526,8 @@ struct NoteView: View {
                 Label(chosen.isEmpty ? "Add Topic" : "Add", systemImage: "plus")
             }
             .menuStyle(.button)
-            .controlSize(.small)
+            .buttonStyle(.pill)
+            .menuIndicator(.hidden)
             .fixedSize()
             .disabled(choices.allSatisfy { chosen.contains($0) })
             .help("File this note under a topic from your topics folder")
@@ -737,23 +746,35 @@ private struct InspectorFit: ViewModifier {
     }
 }
 
-// the note's text column, formatted or as markdown, and the bar above it: at most about 730
-// points of text, centered, with the bar's controls starting where the text does
+private extension View {
+    // a picked project or topic
+    func noteChip() -> some View {
+        font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(Capsule().fill(Theme.accentSoft))
+    }
+}
+
+// the column every tab of a meeting's page keeps to, the header's too: at most about 730 points
+// of text, centered
 struct NoteColumn: ViewModifier {
     // a scroll view takes the margins inside, so its scroller stays at the pane's edge
     let scrolls: Bool
+    // the space over what scrolls
+    var top = Self.margin
     @State private var width: CGFloat = 0
 
     static let textWidth: CGFloat = 732
-    static let margin: CGFloat = 24
+    static let margin: CGFloat = 20
 
     func body(content: Content) -> some View {
         let side = max(Self.margin, (width - Self.textWidth) / 2)
         Group {
             if scrolls {
                 content
-                    .contentMargins(.horizontal, side, for: .scrollContent)
-                    .contentMargins(.vertical, Self.margin, for: .scrollContent)
+                    .contentMargins(.all, EdgeInsets(top: top, leading: side, bottom: Self.margin, trailing: side), for: .scrollContent)
             } else {
                 content.padding(.horizontal, side)
             }

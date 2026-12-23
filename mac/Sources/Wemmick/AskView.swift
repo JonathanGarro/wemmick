@@ -134,42 +134,38 @@ struct ConversationList: View {
 
     var body: some View {
         let chat = store.chat
-        List(selection: Binding(get: { chat.conversationId }, set: { id in Task { await chat.open(id, store: store) } })) {
-            ForEach(chat.conversations) { c in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(c.title ?? "Naming…")
-                        .font(.body.weight(.medium))
-                        .lineLimit(2)
-                    Text([when(c.updated), count(c.questions, "question")].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            ListHeader(title: "Ask", subtitle: chat.conversations.isEmpty ? "" : count(Double(chat.conversations.count), "conversation")) {
+                SquircleButton("square.and.pencil", help: "Start a new conversation") {
+                    Task { await chat.open(nil, store: store) }
                 }
-                .padding(.vertical, 4)
-                .tag(c.conversationId)
-                .contextMenu {
-                    Button("Rename…") { newName = c.title ?? ""; renaming = c }
-                    Button("Delete…", role: .destructive) { deleting = c }
-                }
+                .keyboardShortcut("n")
             }
-        }
-        // a new conversation's row is first measured as "Naming…" alone, and keeps that height
-        // once its title, date and count arrive, so the list is built afresh when they change
-        .id(chat.conversations.map { "\($0.conversationId) \($0.title ?? "") \($0.updated ?? "") \($0.questions ?? 0)" })
-        .overlay {
             if chat.conversations.isEmpty {
                 ContentUnavailableView("No Conversations", systemImage: "bubble.left.and.text.bubble.right",
                                        description: Text("Ask a question to start one."))
-            }
-        }
-        .navigationTitle("Ask")
-        .navigationSplitViewColumnWidth(min: 240, ideal: 280)
-        .toolbar {
-            ToolbarItem {
-                Button { Task { await chat.open(nil, store: store) } } label: {
-                    Label("New Conversation", systemImage: "square.and.pencil")
+                    .frame(maxHeight: .infinity)
+            } else {
+                RowStack(ids: chat.conversations.map(\.conversationId),
+                         selection: Binding(get: { chat.conversationId }, set: { id in Task { await chat.open(id, store: store) } })) {
+                    ForEach(chat.conversations) { c in
+                        RowStackRow(id: c.conversationId) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(c.title ?? "Naming…")
+                                    .font(.headline)
+                                    .lineLimit(2)
+                                Text([when(c.updated), count(c.questions, "question")].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.subheadline)
+                                    .rowSecondary()
+                                    .lineLimit(1)
+                            }
+                        }
+                        .contextMenu {
+                            Button("Rename…") { newName = c.title ?? ""; renaming = c }
+                            Button("Delete…", role: .destructive) { deleting = c }
+                        }
+                    }
                 }
-                .help("Start a new conversation")
-                .keyboardShortcut("n")
             }
         }
         .alert("Rename Conversation", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -205,18 +201,28 @@ struct ChatView: View {
     @State private var question = ""
     @FocusState private var focused: Bool
 
+    private static let column: CGFloat = 720
+
     var body: some View {
         let chat = store.chat
         VStack(spacing: 0) {
             if chat.turns.isEmpty {
                 intro
             } else {
+                PageHeader(title: chat.title ?? "New Conversation")
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 12)
                 thread
             }
-            Divider()
             composer
+                .frame(maxWidth: Self.column)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 20)
         }
-        .navigationTitle(chat.turns.isEmpty ? "New Conversation" : chat.title ?? "New Conversation")
+        // its text is wide when measured on one line, which would fold the sidebar away to make room
+        .navigationSplitViewColumnWidth(min: 320, ideal: 600)
         // meeting links in answers open the meeting here, at the moment when given. web links
         // open as usual and other schemes are dropped
         .environment(\.openURL, .wemmick(store))
@@ -224,22 +230,24 @@ struct ChatView: View {
     }
 
     private var intro: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.text.bubble.right")
-                .font(.system(size: 40))
-                .foregroundStyle(.tertiary)
-            Text("Ask about your meetings").font(.title2.weight(.semibold))
-            Text("Such as what you agreed with someone or where a project stands. Claude looks through your notes and transcripts to answer, so the parts it reads are sent to Anthropic. Audio and voice profiles never are.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 460)
-            if !store.chat.claudeReady {
-                Label("Add your Anthropic API key in Settings to ask questions.", systemImage: "key")
-                    .foregroundStyle(.orange)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Ask about your meetings").font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("Such as what you agreed with someone or where a project stands. Claude looks through your notes and transcripts to answer, so the parts it reads are sent to Anthropic. Audio and voice profiles never are.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !store.chat.claudeReady {
+                    Notice("Add your Anthropic API key in Settings to ask questions.", systemImage: "key")
+                        .padding(.top, 4)
+                }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 6)
+            .padding(.bottom, 20)
+            .frame(maxWidth: Self.column + 40, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-        .padding(30)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var thread: some View {
@@ -252,8 +260,9 @@ struct ChatView: View {
                             .id(turn.id)
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: 820, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: Self.column + 40, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
             .onChange(of: chat.turns.count) { scrollToEnd(proxy) }
@@ -264,7 +273,7 @@ struct ChatView: View {
 
     private func scrollToEnd(_ proxy: ScrollViewProxy) {
         guard let last = store.chat.turns.last else { return }
-        withAnimation { proxy.scrollTo(last.id, anchor: .top) }
+        proxy.scrollTo(last.id, anchor: .top)
     }
 
     @ViewBuilder
@@ -274,25 +283,32 @@ struct ChatView: View {
             HStack {
                 Spacer(minLength: 80)
                 Text(turn.question)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(textOnAccent(store.accent))
-                    .background(store.accentColor, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             if let error = turn.error {
-                Label("Something went wrong: \(error)", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
+                Notice("Something went wrong: \(error)", systemImage: "exclamationmark.triangle", tint: .red)
             } else if let answer = turn.answer {
-                AnswerText(text: answer, links: turn.links)
+                HStack {
+                    AnswerText(text: answer, links: turn.links)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Theme.track, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    Spacer(minLength: 60)
+                }
                 if store.todoApp != nil {
-                TodoPanel(state: Binding(get: { store.chat.turns.first { $0.id == turn.id }?.things ?? .idle },
-                                         set: { value in store.chat.update(turn.id) { $0.things = value } }),
-                          label: "Send to \(store.todoAppName)",
-                          find: {
-                              guard let id = store.chat.conversationId else { throw ServerError("The conversation is not saved yet") }
-                              return try await API.post(["api", "conversations", id, "todos"], ["turn": index])
-                          })
+                    TodoPanel(state: Binding(get: { store.chat.turns.first { $0.id == turn.id }?.things ?? .idle },
+                                             set: { value in store.chat.update(turn.id) { $0.things = value } }),
+                              label: "Send to \(store.todoAppName)",
+                              find: {
+                                  guard let id = store.chat.conversationId else { throw ServerError("The conversation is not saved yet") }
+                                  return try await API.post(["api", "conversations", id, "todos"], ["turn": index])
+                              })
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -312,10 +328,12 @@ struct ChatView: View {
     private var composer: some View {
         let chat = store.chat
         let ready = chat.claudeReady && !chat.pending
-        return HStack(alignment: .bottom, spacing: 10) {
+        let canSend = ready && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(alignment: .bottom, spacing: 8) {
             TextField(chat.turns.isEmpty ? "What did Daniel and I agree to in our last meeting?" : "Ask a follow-up",
                       text: $question, axis: .vertical)
                 .textFieldStyle(.plain)
+                .font(.system(size: 14))
                 .lineLimit(1...6)
                 .focused($focused)
                 .disabled(!ready)
@@ -325,21 +343,27 @@ struct ChatView: View {
                     send()
                     return .handled
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.background, in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.quaternary))
+                .padding(.vertical, 5)
             Button(action: send) {
-                Label("Ask", systemImage: "arrow.up.circle.fill")
-                    .labelStyle(.iconOnly)
+                Image(systemName: "arrow.up.circle.fill")
+                    .symbolRenderingMode(.palette)
                     .font(.system(size: 24))
+                    .foregroundStyle(canSend ? Color.white : Color.secondary, canSend ? Theme.accentFill : Theme.trackHover)
             }
-            .buttonStyle(.borderless)
-            .disabled(!ready || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .buttonStyle(.plain)
+            .disabled(!canSend)
             .help("Ask")
+            .accessibilityLabel("Ask")
         }
-        .padding(12)
-        .background(.bar)
+        .padding(.leading, 16)
+        .padding(.trailing, 7)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(nsColor: .textBackgroundColor))
+            .shadow(color: .black.opacity(0.08), radius: 6, y: 2))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .strokeBorder(focused ? Theme.accent.opacity(0.6) : Color.secondary.opacity(0.3)))
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
     }
 
     private func send() {
@@ -383,9 +407,9 @@ struct AnswerText: View {
                 }
             }
         }
+        .font(.system(size: 14))
         .textSelection(.enabled)
-        .lineSpacing(2)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineSpacing(3)
     }
 
     private var blocks: [Block] {
@@ -439,7 +463,7 @@ struct TodoPanel: View {
         switch state {
         case .idle:
             Button(label) { Task { await start() } }
-                .buttonStyle(.link)
+                .buttonStyle(.pill)
                 .disabled(!enabled)
         case .loading:
             HStack(spacing: 6) {
@@ -449,7 +473,7 @@ struct TodoPanel: View {
         case .error(let message):
             HStack {
                 Text(message).foregroundStyle(.secondary)
-                Button("Try Again") { Task { await start() } }.buttonStyle(.link)
+                Button("Try Again") { Task { await start() } }.buttonStyle(.pill)
             }
         case .added(let n):
             Label("Added \(n) to-do\(n == 1 ? "" : "s") to \(store.todoAppName).", systemImage: "checkmark.circle")
@@ -465,32 +489,32 @@ struct TodoPanel: View {
 
     private func panel(_ found: FoundTodos) -> some View {
         let chosen = found.todos.filter(\.keep).count
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(found.todos.indices, id: \.self) { i in
-                    row(found, i)
-                    if i < found.todos.count - 1 { Divider() }
-                }
-                if let addError {
-                    Label(addError, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel") {
-                        addError = nil
-                        state = .idle
-                    }
-                    Button(adding ? "Adding…" : "Add \(chosen) to \(found.appName ?? store.todoAppName)") { Task { await add(found) } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(chosen == 0 || adding)
-                }
-            }
-            .padding(6)
-        } label: {
+        return VStack(alignment: .leading, spacing: 14) {
             Label("To-dos for \(found.appName ?? store.todoAppName)", systemImage: "checklist")
+                .font(.headline)
+            ForEach(found.todos.indices, id: \.self) { i in
+                row(found, i)
+                if i < found.todos.count - 1 { Divider() }
+            }
+            if let addError {
+                Label(addError, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    addError = nil
+                    state = .idle
+                }
+                .buttonStyle(.pill)
+                Button(adding ? "Adding…" : "Add \(chosen) to \(found.appName ?? store.todoAppName)") { Task { await add(found) } }
+                    .buttonStyle(.primary)
+                    .disabled(chosen == 0 || adding)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
     }
 
     private func todo(_ i: Int, _ current: Todo) -> Binding<Todo> {
@@ -512,8 +536,7 @@ struct TodoPanel: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Toggle("", isOn: item.keep).labelsHidden()
-                TextField("Title", text: item.title)
-                    .textFieldStyle(.roundedBorder)
+                TodoTitle(text: item.title)
             }
             // everything else sits under the title, past the checkbox
             VStack(alignment: .leading, spacing: 10) {
@@ -616,6 +639,18 @@ struct TodoPanel: View {
     }
 }
 
+private struct TodoTitle: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Title", text: $text)
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .fieldBox(focused: focused)
+    }
+}
+
 // an optional date, kept as yyyy-mm-dd like the server wants
 struct DeadlineField: View {
     @Binding var deadline: String
@@ -646,10 +681,4 @@ struct DeadlineField: View {
         }
         .fixedSize()
     }
-}
-
-// text on a fill of the accent color: white, except on green and orange, which are too light
-// for white to read well
-func textOnAccent(_ accent: String) -> Color {
-    accent == "green" || accent == "orange" ? .black.opacity(0.85) : .white
 }

@@ -26,9 +26,9 @@ struct MeetingView: View {
         Group {
             if let detail, let tab {
                 switch tab {
-                case .speakers: SpeakersView(detail: detail, tab: tabBinding) { self.detail = $0 }
-                case .transcript: TranscriptView(meetingId: meetingId, tab: tabBinding)
-                case .note: NoteView(meetingId: meetingId, tab: tabBinding)
+                case .speakers: SpeakersView(detail: detail, about: about, tab: tabBinding) { self.detail = $0 }
+                case .transcript: TranscriptView(meetingId: meetingId, about: about, tab: tabBinding)
+                case .note: NoteView(meetingId: meetingId, about: about, tab: tabBinding)
                 }
             } else if let error {
                 LoadFailed(title: "Couldn't Load This Meeting", error: error) { await load() }
@@ -36,9 +36,7 @@ struct MeetingView: View {
                 ProgressView()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle(store.meeting(meetingId)?.name ?? meetingId)
-        .navigationSubtitle(subtitle)
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .task(id: store.revision) { await load() }
         .onChange(of: store.focusTime) { if store.focusTime != nil { tab = .transcript } }
         .onChange(of: store.showTab) {
@@ -52,7 +50,8 @@ struct MeetingView: View {
 
     private var tabBinding: Binding<Tab> { Binding(get: { tab ?? .note }, set: { tab = $0 }) }
 
-    private var subtitle: String {
+    // the line over the title
+    private var about: String {
         guard let detail else { return "" }
         var parts = [detail.date, detail.minutes.map { "\(Int($0.rounded())) min" },
                      count(Double(detail.speakers.count), "speaker")].compactMap { $0 }
@@ -90,6 +89,7 @@ struct LoadFailed: View {
             Text(error)
         } actions: {
             Button("Try Again") { Task { await retry() } }
+                .buttonStyle(.pill)
         }
     }
 }
@@ -102,62 +102,102 @@ enum Decision: Equatable {
     case same(String)
 }
 
-// the speakers, transcript and note switcher. each tab puts it first in its own toolbar, then
-// a flexible spacer, so it sits at the left of the meeting's pane and the tab's buttons at the right
-struct TabPicker: View {
+// the top of the meeting's page: when it was, its title, then the note, transcript and speakers
+// switcher with the shown tab's own actions. each tab draws it, so the note's side pane can sit
+// beside all of it
+struct MeetingHeader<Actions: View>: View {
+    @Environment(Store.self) private var store
+    let meetingId: String
+    let about: String
     @Binding var tab: Tab
+    @ViewBuilder var actions: Actions
 
     var body: some View {
-        Picker("View", selection: $tab) {
-            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(about)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Text(store.meeting(meetingId)?.name ?? meetingId)
+                    .font(.system(size: 28, weight: .bold))
+                    // a long title in a narrow pane gets smaller before it's cut off
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            // one line when there's room, else the actions go over the tabs, and in the narrowest
+            // pane the main action is only its icon
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    tabs.frame(width: 260)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 6) { actions }.labelStyle(.titleOnly)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) { actions }.labelStyle(.titleOnly)
+                    tabs
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) { actions }.labelStyle(.iconOnly)
+                    tabs
+                }
+            }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+        .modifier(NoteColumn(scrolls: false))
+    }
+
+    private var tabs: some View {
+        TabStrip(selection: $tab, items: Tab.allCases.map { TabItem(value: $0, label: $0.rawValue) })
     }
 }
 
 struct SpeakersView: View {
     @Environment(Store.self) private var store
     let detail: MeetingDetail
+    let about: String
     @Binding var tab: Tab
     let updated: (MeetingDetail) -> Void
     @State private var decisions: [String: Decision] = [:]
     @State private var expanded: Set<String> = []
     @State private var people: [String] = []
     @State private var saving = false
+    // the speaker whose name is being typed
+    @FocusState private var naming: String?
 
     var body: some View {
         let unresolved = detail.speakers.filter { !$0.resolved }
         let resolved = detail.speakers.filter(\.resolved)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if unresolved.isEmpty {
-                    Label("Every speaker is named. Nothing to review.", systemImage: "checkmark.circle")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Needs a Name").font(.headline)
-                    ForEach(unresolved) { card($0) }
-                }
-                if !resolved.isEmpty {
-                    Text("Identified").font(.headline).padding(.top, 8)
-                    ForEach(resolved) { card($0) }
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
-        }
-        .toolbar {
-            ToolbarItem { TabPicker(tab: $tab) }
-            ToolbarSpacer(.flexible)
-            ToolbarItem {
+        VStack(spacing: 0) {
+            MeetingHeader(meetingId: detail.meetingId, about: about, tab: $tab) {
                 Button(saving ? "Saving…" : "Save Names") { Task { await apply() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.primary)
                     .disabled(decisions.isEmpty || saving)
                     .keyboardShortcut(.return, modifiers: .command)
                     .help("Name the speakers and update the transcript")
             }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if unresolved.isEmpty {
+                        Label("Every speaker is named. Nothing to review.", systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        GroupHeader("Needs a Name")
+                        ForEach(unresolved) { card($0) }
+                    }
+                    if !resolved.isEmpty {
+                        GroupHeader("Identified").padding(.top, 10)
+                        ForEach(resolved) { card($0) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .modifier(NoteColumn(scrolls: true))
         }
         .task {
             let found: [Person] = (try? await API.get(["api", "people"])) ?? []
@@ -168,30 +208,31 @@ struct SpeakersView: View {
     @ViewBuilder
     private func card(_ spk: Speaker) -> some View {
         let open = !spk.resolved || expanded.contains(spk.speaker)
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(spk.label).font(.title3.weight(.semibold))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(spk.label).font(.headline)
                     Text("\(status(spk)) · \(Int((spk.minutes ?? 0).rounded())) min")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    if spk.resolved {
-                        Button(open ? "Done" : "Wrong?") {
-                            if open { expanded.remove(spk.speaker) } else { expanded.insert(spk.speaker) }
-                        }
-                        .buttonStyle(.link)
-                    }
                 }
-                if open { editor(spk) }
-                if let d = decisions[spk.speaker] {
-                    Label(describe(d, for: spk.speaker), systemImage: "arrow.turn.down.right")
-                        .font(.callout)
-                        .foregroundStyle(store.accentColor)
+                Spacer(minLength: 0)
+                if spk.resolved {
+                    Button(open ? "Done" : "Wrong?") {
+                        if open { expanded.remove(spk.speaker) } else { expanded.insert(spk.speaker) }
+                    }
+                    .buttonStyle(.pill)
                 }
             }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if open { editor(spk) }
+            if let d = decisions[spk.speaker] {
+                Label(describe(d, for: spk.speaker), systemImage: "arrow.turn.down.right")
+                    .font(.callout)
+                    .foregroundStyle(Theme.accent)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
     }
 
     @ViewBuilder
@@ -207,12 +248,15 @@ struct SpeakersView: View {
                         Label(player.playing == key ? "Stop" : "Play",
                               systemImage: player.playing == key ? "stop.fill" : "play.fill")
                             .labelStyle(.iconOnly)
-                            .frame(width: 14)
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 14, height: 18)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .help(player.playing == key ? "Stop playing" : "Play this clip")
                     Text(timestamp(clip.start))
                         .monospacedDigit()
+                        .frame(minWidth: 40, alignment: .leading)
                         .foregroundStyle(.secondary)
                     Text(clip.text?.isEmpty == false ? clip.text! : "no words")
                         .italic(clip.text?.isEmpty != false)
@@ -230,28 +274,24 @@ struct SpeakersView: View {
                     Button {
                         decisions[spk.speaker] = chosen ? nil : .name(s.name, enroll: enroll(spk))
                     } label: {
-                        Text("\(s.name)  \(Text(percent(s.score)).foregroundStyle(.secondary))")
+                        Text("\(s.name)  \(Text(percent(s.score)).foregroundStyle(chosen ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary)))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(chosen ? Color.white : Color.primary)
+                            .padding(.horizontal, 11)
+                            .frame(height: 28)
+                            .background(Capsule().fill(chosen ? Theme.accentFill : Theme.track))
+                            .contentShape(Capsule())
                     }
-                    .buttonStyle(.bordered)
-                    .tint(chosen ? store.accentColor : nil)
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
         }
 
-        HStack {
-            TextField("Search people or type a new name", text: nameBinding(spk))
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 320)
-                .textInputSuggestions {
-                    let typed = typedName(spk)
-                    if typed.count > 1 {
-                        ForEach(people.filter { $0.localizedCaseInsensitiveContains(typed) && $0 != typed }.prefix(8), id: \.self) {
-                            Text($0).textInputCompletion($0)
-                        }
-                    }
-                }
-            Toggle("Add voice to profile", isOn: enrollBinding(spk))
-                .disabled(typedName(spk).isEmpty)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { nameFields(spk) }
+            VStack(alignment: .leading, spacing: 8) { nameFields(spk) }
         }
 
         // one line when there's room, else one under another
@@ -259,6 +299,27 @@ struct SpeakersView: View {
             HStack { otherChoices(spk) }
             VStack(alignment: .leading, spacing: 8) { otherChoices(spk) }
         }
+    }
+
+    @ViewBuilder
+    private func nameFields(_ spk: Speaker) -> some View {
+        TextField("Search people or type a new name", text: nameBinding(spk))
+            .textFieldStyle(.plain)
+            .focused($naming, equals: spk.speaker)
+            .textInputSuggestions {
+                let typed = typedName(spk)
+                if typed.count > 1 {
+                    ForEach(people.filter { $0.localizedCaseInsensitiveContains(typed) && $0 != typed }.prefix(8), id: \.self) {
+                        Text($0).textInputCompletion($0)
+                    }
+                }
+            }
+            .fieldBox(focused: naming == spk.speaker)
+            // a set ideal width, so typing never changes which layout fits
+            .frame(minWidth: 0, idealWidth: 300, maxWidth: 300)
+        Toggle("Add voice to profile", isOn: enrollBinding(spk))
+            .disabled(typedName(spk).isEmpty)
+            .fixedSize()
     }
 
     @ViewBuilder
@@ -274,9 +335,10 @@ struct SpeakersView: View {
         Button(decisions[spk.speaker] == .skip ? "Will Stay Unnamed" : "Leave Unnamed") {
             decisions[spk.speaker] = decisions[spk.speaker] == .skip ? nil : .skip
         }
+        .buttonStyle(.pill)
         if decisions[spk.speaker] != nil {
             Button("Undo") { decisions[spk.speaker] = nil }
-                .buttonStyle(.link)
+                .buttonStyle(.pill)
         }
     }
 
@@ -418,11 +480,15 @@ struct SpeakersView: View {
 struct TranscriptView: View {
     @Environment(Store.self) private var store
     let meetingId: String
+    let about: String
     @Binding var tab: Tab
     @State private var transcript: Transcript?
     @State private var loadError: String?
     @State private var filter = ""
     @FocusState private var filterFocused: Bool
+    @FocusState private var replacementFocused: Bool
+    // too narrow for the names to have a column of their own
+    @State private var narrow = false
     @State private var highlighted: Double?
     // replacing fixes the filter's word throughout the meeting
     @State private var replacing = false
@@ -453,37 +519,40 @@ struct TranscriptView: View {
     }
 
     var body: some View {
-        let player = Player.shared
-        ScrollViewReader { proxy in
-        List(turns) { turn in
-            let key = "turn-\(turn.start)"
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(turn.name ?? turn.speaker)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(color(turn.speaker))
-                    Button {
-                        Task { await player.toggle(key, meeting: meetingId, speaker: turn.speaker, start: turn.start, end: turn.end) }
-                    } label: {
-                        Label(timestamp(turn.start), systemImage: player.playing == key ? "stop.fill" : "play.fill")
-                            .monospacedDigit()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("Play this turn")
+        VStack(spacing: 0) {
+            MeetingHeader(meetingId: meetingId, about: about, tab: $tab) {
+                SquircleButton("doc.on.doc", help: "Copy the transcript as markdown") {
+                    if let transcript { store.copy(transcript.markdown, "transcript") }
                 }
-                .frame(width: 150, alignment: .leading)
-                Text(turn.text)
-                    .textSelection(.enabled)
-                    .lineSpacing(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(transcript == nil)
+                SquircleButton("folder", help: "Show the transcript file in Finder") {
+                    Task { await store.reveal(meetingId) }
+                }
             }
-            .padding(.vertical, 4)
-            .listRowBackground(highlighted == turn.id ? store.accentColor.opacity(0.15) : nil)
+            filterBar
+                .padding(.bottom, 8)
+                .modifier(NoteColumn(scrolls: false))
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { narrow = $0 }
         }
-        .onChange(of: transcript?.turns.count) { focus(proxy) }
-        .onChange(of: store.focusTime) { focus(proxy) }
+        // cmd+f, which the meeting list's search field handles, finds in here instead
+        .onAppear { store.findInTranscript = (meetingId, { filterFocused = true }) }
+        // the next meeting's transcript can appear before this one goes
+        .onDisappear { if store.findInTranscript?.meetingId == meetingId { store.findInTranscript = nil } }
+        .task(id: store.revision) { await load() }
+    }
+
+    private var content: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(turns) { row($0) }
+                }
+            }
+            .modifier(NoteColumn(scrolls: true, top: 4))
+            .onChange(of: transcript?.turns.count) { focus(proxy) }
+            .onChange(of: store.focusTime) { focus(proxy) }
         }
         .overlay {
             if transcript == nil {
@@ -500,9 +569,56 @@ struct TranscriptView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top) {
-            VStack(spacing: 6) {
-                HStack {
+    }
+
+    private func row(_ turn: Turn) -> some View {
+        // the name over the words in a narrow pane, else beside them
+        let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            speaker(turn)
+            Text(turn.text)
+                .textSelection(.enabled)
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(highlighted == turn.id ? Theme.accentSoft : .clear))
+        // the box reaches past the column, so the words line up with the title
+        .padding(.horizontal, -10)
+        .id(turn.id)
+    }
+
+    private func speaker(_ turn: Turn) -> some View {
+        let player = Player.shared
+        let key = "turn-\(turn.start)"
+        let layout = narrow ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        return layout {
+            Text(turn.name ?? turn.speaker)
+                .fontWeight(.semibold)
+                .foregroundStyle(color(turn.speaker))
+            Button {
+                Task { await player.toggle(key, meeting: meetingId, speaker: turn.speaker, start: turn.start, end: turn.end) }
+            } label: {
+                Label(timestamp(turn.start), systemImage: player.playing == key ? "stop.fill" : "play.fill")
+                    .monospacedDigit()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .help("Play this turn")
+        }
+        .frame(width: narrow ? nil : 140, alignment: .leading)
+    }
+
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image(systemName: "line.3.horizontal.decrease")
                         .foregroundStyle(.secondary)
                     TextField(replacing ? "Find" : "Filter the transcript", text: $filter)
@@ -511,59 +627,39 @@ struct TranscriptView: View {
                     if !filter.isEmpty {
                         Text(replacing ? "\(replaceCount) to replace" : "\(turns.count) of \(transcript?.turns.count ?? 0)")
                             .foregroundStyle(.secondary)
-                            .font(.caption)
                             .monospacedDigit()
-                    }
-                    Button { withAnimation { replacing.toggle() } } label: {
-                        Label("Replace", systemImage: "character.cursor.ibeam")
-                    }
-                    .buttonStyle(.borderless)
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(replacing ? store.accentColor : .secondary)
-                    .help(replacing ? "Hide Replace" : "Fix a misheard word or name throughout this meeting")
-                }
-                if replacing {
-                    HStack {
-                        Image(systemName: "arrow.turn.down.right")
-                            .foregroundStyle(.secondary)
-                        TextField("Replace with", text: $replacement)
-                            .textFieldStyle(.plain)
-                            .onSubmit { Task { await replaceAll() } }
-                        Toggle("Add to Vocabulary", isOn: $addToVocabulary)
-                            .toggleStyle(.checkbox)
-                            .font(.caption)
-                            .help("Also fix it in later recordings, by adding it to the vocabulary")
-                        Button("Replace All") { Task { await replaceAll() } }
-                            .controlSize(.small)
-                            .disabled(!canReplace)
-                            .help("Replace every whole-word match in the transcript and the note")
+                            .fixedSize()
                     }
                 }
+                .fieldBox(focused: filterFocused)
+                SquircleButton("character.cursor.ibeam",
+                               help: replacing ? "Hide Replace" : "Fix a misheard word or name throughout this meeting",
+                               fill: replacing ? Theme.accentFill : nil) { replacing.toggle() }
+                    .accessibilityLabel("Replace")
+                    .accessibilityAddTraits(replacing ? .isSelected : [])
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(.bar)
-            // the same bar as over the note
-            .overlay(alignment: .bottom) { Divider() }
-        }
-        // cmd+f, which the meeting list's search field handles, finds in here instead
-        .focusedSceneValue(\.findInTranscript) { filterFocused = true }
-        .toolbar {
-            ToolbarItem { TabPicker(tab: $tab) }
-            ToolbarSpacer(.flexible)
-            ToolbarItem {
-                Button { if let transcript { store.copy(transcript.markdown, "transcript") } } label: {
-                    Label("Copy Transcript", systemImage: "doc.on.doc")
+            if replacing {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .foregroundStyle(.secondary)
+                    TextField("Replace with", text: $replacement)
+                        .textFieldStyle(.plain)
+                        .focused($replacementFocused)
+                        .onSubmit { Task { await replaceAll() } }
                 }
-                .disabled(transcript == nil)
-                .help("Copy the transcript as markdown")
-            }
-            ToolbarItem {
-                Button { Task { await store.reveal(meetingId) } } label: { Label("Show in Finder", systemImage: "folder") }
-                    .help("Show the transcript file in Finder")
+                .fieldBox(focused: replacementFocused)
+                HStack {
+                    Toggle("Add to Vocabulary", isOn: $addToVocabulary)
+                        .toggleStyle(.checkbox)
+                        .help("Also fix it in later recordings, by adding it to the vocabulary")
+                    Spacer(minLength: 0)
+                    Button("Replace All") { Task { await replaceAll() } }
+                        .buttonStyle(.pill)
+                        .disabled(!canReplace)
+                        .help("Replace every whole-word match in the transcript and the note")
+                }
             }
         }
-        .task(id: store.revision) { await load() }
     }
 
     // a failed reload keeps the transcript already showing
@@ -612,7 +708,7 @@ struct TranscriptView: View {
 
     // a steady color per speaker, so a conversation reads at a glance
     private func color(_ speaker: String) -> Color {
-        let colors: [Color] = [.blue, .orange, .purple, .teal, .pink, .indigo, .brown, .mint]
+        let colors: [Color] = [Theme.accent, .orange, .teal, .pink, .brown, .mint, .cyan]
         if speaker == "MIC" { return .green }
         // hashValue changes between launches, so sum the characters instead
         return colors[speaker.unicodeScalars.reduce(0) { $0 + Int($1.value) } % colors.count]
