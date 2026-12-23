@@ -47,6 +47,11 @@ struct ContentView: View {
                         default: MeetingList()
                         }
                     }
+                    // up beside the window's buttons, so the title is level with the ones at the right.
+                    // with the sidebar hidden the traffic lights are over the list, so it stays below
+                    .padding(.top, columns == .doubleColumn ? 0 : 7)
+                    .environment(\.raisedHeader, columns != .doubleColumn)
+                    .ignoresSafeArea(.container, edges: columns == .doubleColumn ? [] : .top)
                     .navigationSplitViewColumnWidth(min: 270, ideal: 330)
                     .toolbar { if columns == .doubleColumn { SidebarToggle(columns: $columns, hidden: .doubleColumn) } }
                 } detail: {
@@ -388,6 +393,10 @@ struct RecordingToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) { RecordButton() }.bare()
         ToolbarItem(placement: .primaryAction) {
             SquircleButton("plus", help: "Import a recording to transcribe (⌘O)", fill: Theme.accentFill) { store.importing = true }
+                // as far from the window's right edge as from its top, 11 points. the leading
+                // padding keeps its gap from the record button
+                .padding(.leading, 3)
+                .padding(.trailing, 7)
         }
         .bare()
     }

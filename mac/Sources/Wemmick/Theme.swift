@@ -200,11 +200,14 @@ struct GroupHeader: View {
 }
 
 // over a list column: its name, a line under it, and its buttons at the trailing edge. the text
-// lines up with the rows' text below: the stack's 10 point margin plus a row's 10 point inset
+// lines up with the rows' text below: the stack's 10 point margin plus a row's 10 point inset.
+// raised level with the window's buttons, its own go in the toolbar, since macos takes clicks on
+// anything else up there as dragging the window
 struct ListHeader<Trailing: View>: View {
     let title: String
     var subtitle = ""
     @ViewBuilder var trailing: Trailing
+    @Environment(\.raisedHeader) private var raised
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -216,7 +219,18 @@ struct ListHeader<Trailing: View>: View {
                 }
             }
             Spacer(minLength: 0)
-            trailing
+            if !raised { trailing }
+        }
+        .toolbar {
+            if raised, Trailing.self != EmptyView.self {
+                ToolbarItem(placement: .primaryAction) {
+                    HStack(spacing: 8) { trailing }
+                        // ends level with the search field below
+                        .padding(.leading, 3)
+                        .padding(.trailing, 6)
+                }
+                .bare()
+            }
         }
         .frame(minHeight: 34)
         .padding(.leading, 20)
@@ -224,6 +238,11 @@ struct ListHeader<Trailing: View>: View {
         .padding(.top, 2)
         .padding(.bottom, 6)
     }
+}
+
+extension EnvironmentValues {
+    // true where a list's header is up level with the window's buttons
+    @Entry var raisedHeader = false
 }
 
 extension ListHeader where Trailing == EmptyView {
