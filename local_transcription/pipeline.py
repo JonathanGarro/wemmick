@@ -1020,10 +1020,11 @@ def frontmatter_project(text):
     return None
 
 
-def _project_from_vault(out_dir, text):
-    """obsidian is the master copy once sent, so the library files the meeting under the
-    project its note there names."""
-    project = frontmatter_project(text)
+def _project_from_note(out_dir):
+    """file the meeting under the project its note names, which may have changed in obsidian.
+    read from the app's copy once the two are synced, so a project picked here and not sent
+    yet isn't undone by the older note in obsidian."""
+    project = frontmatter_project((Path(out_dir) / "note.md").read_text())
     if project is None:
         return
     meeting_id = Path(out_dir).name
@@ -1033,6 +1034,15 @@ def _project_from_vault(out_dir, text):
 
 @_locked
 def sync_from_vault(out_dir, force=False):
+    """bring a sent note in step with obsidian, and the meeting's project with the note. see
+    _sync_note for what it returns."""
+    state = _sync_note(out_dir, force)
+    if state not in (None, "missing"):
+        _project_from_note(out_dir)
+    return state
+
+
+def _sync_note(out_dir, force):
     """keep a sent note's app copy in step with obsidian, which is the master copy once sent.
     returns one of:
       None        never sent
@@ -1054,7 +1064,6 @@ def sync_from_vault(out_dir, force=False):
     if linked and linked != out_dir.name and _meeting_known(linked):
         # the file now holds another meeting's note, so there's nothing of this one to load
         return "missing"
-    _project_from_vault(out_dir, vault_text)
     baseline = out_dir / SENT_NOTE
     if vault_text == app_text:
         if not baseline.exists():

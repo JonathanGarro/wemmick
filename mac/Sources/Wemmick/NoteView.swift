@@ -674,6 +674,8 @@ struct NoteView: View {
             let next = inbox.firstIndex(of: meetingId).flatMap { i in inbox.indices.contains(i + 1) ? inbox[i + 1] : i > 0 ? inbox[i - 1] : nil }
             await store.refresh()
             store.selection = store.section == .inbox ? next : result.meetingId
+            // still on this note, so its banner and project catch up with what was sent
+            if store.selection == meetingId { await load(replaceText: true) }
             if obsidian {
                 store.show("Sent to Obsidian as \(URL(fileURLWithPath: result.path).lastPathComponent)")
                 if openAfterSend { await store.openInObsidian(result.meetingId) }
