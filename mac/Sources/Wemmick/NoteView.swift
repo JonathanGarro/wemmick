@@ -194,11 +194,16 @@ struct NoteView: View {
                 .modifier(NoteColumn(scrolls: true, top: MeetingBar<EmptyView>.top))
             case .source:
                 VStack(spacing: 0) {
-                    if !editorScrolled {
-                        controls
-                            .padding(.top, MeetingBar<EmptyView>.top)
-                            .modifier(NoteColumn(scrolls: false))
-                    }
+                    // folded to nothing rather than taken out, which would take the buttons'
+                    // keyboard shortcuts with them
+                    controls
+                        .padding(.top, MeetingBar<EmptyView>.top)
+                        .modifier(NoteColumn(scrolls: false))
+                        .frame(height: editorScrolled ? 0 : nil, alignment: .top)
+                        .clipped()
+                        .opacity(editorScrolled ? 0 : 1)
+                        .allowsHitTesting(!editorScrolled)
+                        .accessibilityHidden(editorScrolled)
                     TextEditor(text: $text)
                         .font(.system(size: textSize, design: .monospaced))
                         .lineSpacing(roomy ? 5 : 0)
