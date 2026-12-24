@@ -102,54 +102,64 @@ enum Decision: Equatable {
     case same(String)
 }
 
-// the top of the meeting's page: when it was, its title, then the note, transcript and speakers
-// switcher with the shown tab's own actions. each tab draws it, so the note's side pane can sit
-// beside all of it
-struct MeetingHeader<Actions: View>: View {
+// the top of the meeting's page: when it was and its title, which stay put while the rest of the
+// page scrolls under them. each tab draws it, so the note's side pane can sit beside all of it
+struct MeetingTitle: View {
     @Environment(Store.self) private var store
     let meetingId: String
     let about: String
-    @Binding var tab: Tab
-    @ViewBuilder var actions: Actions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(about)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Text(store.meeting(meetingId)?.name ?? meetingId)
-                    .font(.system(size: 28, weight: .bold))
-                    // a long title in a narrow pane gets smaller before it's cut off
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            // one line when there's room, else the actions go over the tabs, and in the narrowest
-            // pane the main action is only its icon
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    tabs.frame(width: 260)
-                    Spacer(minLength: 0)
-                    HStack(spacing: 6) { actions }.labelStyle(.titleOnly)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) { actions }.labelStyle(.titleOnly)
-                    tabs
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) { actions }.labelStyle(.iconOnly)
-                    tabs
-                }
-            }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(about)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Text(store.meeting(meetingId)?.name ?? meetingId)
+                .font(.system(size: 28, weight: .bold))
+                // a long title in a narrow pane gets smaller before it's cut off
+                .minimumScaleFactor(0.7)
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.bottom, 8)
         .modifier(NoteColumn(scrolls: false))
+    }
+}
+
+// the note, transcript and speakers switcher with the shown tab's own actions, at the top of
+// what scrolls
+struct MeetingBar<Actions: View>: View {
+    @Binding var tab: Tab
+    @ViewBuilder var actions: Actions
+
+    // under the title, with what the title leaves below itself
+    static var top: CGFloat { 14 }
+
+    var body: some View {
+        // one line when there's room, else the actions go over the tabs, and in the narrowest
+        // pane the main action is only its icon
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                tabs.frame(width: 260)
+                Spacer(minLength: 0)
+                HStack(spacing: 6) { actions }.labelStyle(.titleOnly)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) { actions }.labelStyle(.titleOnly)
+                tabs
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) { actions }.labelStyle(.iconOnly)
+                tabs
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 12)
     }
 
     private var tabs: some View {
@@ -174,15 +184,16 @@ struct SpeakersView: View {
         let unresolved = detail.speakers.filter { !$0.resolved }
         let resolved = detail.speakers.filter(\.resolved)
         VStack(spacing: 0) {
-            MeetingHeader(meetingId: detail.meetingId, about: about, tab: $tab) {
-                Button(saving ? "Saving…" : "Save Names") { Task { await apply() } }
-                    .buttonStyle(.primary)
-                    .disabled(decisions.isEmpty || saving)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .help("Name the speakers and update the transcript")
-            }
+            MeetingTitle(meetingId: detail.meetingId, about: about)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    MeetingBar(tab: $tab) {
+                        Button(saving ? "Saving…" : "Save Names") { Task { await apply() } }
+                            .buttonStyle(.primary)
+                            .disabled(decisions.isEmpty || saving)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .help("Name the speakers and update the transcript")
+                    }
                     if unresolved.isEmpty {
                         Label("Every speaker is named. Nothing to review.", systemImage: "checkmark.circle")
                             .foregroundStyle(.secondary)
@@ -197,7 +208,7 @@ struct SpeakersView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .modifier(NoteColumn(scrolls: true))
+            .modifier(NoteColumn(scrolls: true, top: MeetingBar<EmptyView>.top))
         }
         .task {
             let found: [Person] = (try? await API.get(["api", "people"])) ?? []
@@ -490,6 +501,10 @@ struct TranscriptView: View {
     // too narrow for the names to have a column of their own
     @State private var narrow = false
     @State private var highlighted: Double?
+    // counts each cmd+f, which scrolls back up to the filter
+    @State private var finds = 0
+    @AppStorage(Prefs.noteFont) private var font = NoteFont.system
+    @AppStorage(Prefs.noteRoomy) private var roomy = false
     // replacing fixes the filter's word throughout the meeting
     @State private var replacing = false
     @State private var replacement = ""
@@ -520,24 +535,13 @@ struct TranscriptView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MeetingHeader(meetingId: meetingId, about: about, tab: $tab) {
-                SquircleButton("doc.on.doc", help: "Copy the transcript as markdown") {
-                    if let transcript { store.copy(transcript.markdown, "transcript") }
-                }
-                .disabled(transcript == nil)
-                SquircleButton("folder", help: "Show the transcript file in Finder") {
-                    Task { await store.reveal(meetingId) }
-                }
-            }
-            filterBar
-                .padding(.bottom, 8)
-                .modifier(NoteColumn(scrolls: false))
+            MeetingTitle(meetingId: meetingId, about: about)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { narrow = $0 }
         }
         // cmd+f, which the meeting list's search field handles, finds in here instead
-        .onAppear { store.findInTranscript = (meetingId, { filterFocused = true }) }
+        .onAppear { store.findInTranscript = (meetingId, { finds += 1 }) }
         // the next meeting's transcript can appear before this one goes
         .onDisappear { if store.findInTranscript?.meetingId == meetingId { store.findInTranscript = nil } }
         .task(id: store.revision) { await load() }
@@ -546,28 +550,54 @@ struct TranscriptView: View {
     private var content: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(turns) { row($0) }
+                VStack(alignment: .leading, spacing: 0) {
+                    bar.id(Self.barId)
+                    filterBar.padding(.bottom, 12)
+                    if transcript == nil || turns.isEmpty {
+                        placeholder.frame(maxWidth: .infinity, minHeight: 260)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: roomy ? 8 : 2) {
+                            ForEach(turns) { row($0) }
+                        }
+                    }
                 }
             }
-            .modifier(NoteColumn(scrolls: true, top: 4))
+            .modifier(NoteColumn(scrolls: true, top: MeetingBar<EmptyView>.top))
             .onChange(of: transcript?.turns.count) { focus(proxy) }
             .onChange(of: store.focusTime) { focus(proxy) }
-        }
-        .overlay {
-            if transcript == nil {
-                if let loadError {
-                    LoadFailed(title: "Couldn't Load the Transcript", error: loadError) { await load() }
-                } else {
-                    ProgressView()
-                }
-            } else if turns.isEmpty {
-                if filter.isEmpty {
-                    ContentUnavailableView("No Speech Found", systemImage: "waveform.slash")
-                } else {
-                    ContentUnavailableView.search(text: filter)
-                }
+            .onChange(of: finds) {
+                proxy.scrollTo(Self.barId, anchor: .top)
+                filterFocused = true
             }
+        }
+    }
+
+    private static let barId = "bar"
+
+    private var bar: some View {
+        MeetingBar(tab: $tab) {
+            SquircleButton("doc.on.doc", help: "Copy the transcript as markdown") {
+                if let transcript { store.copy(transcript.markdown, "transcript") }
+            }
+            .disabled(transcript == nil)
+            SquircleButton("folder", help: "Show the transcript file in Finder") {
+                Task { await store.reveal(meetingId) }
+            }
+        }
+    }
+
+    // in place of the turns when there are none to show
+    @ViewBuilder private var placeholder: some View {
+        if transcript == nil {
+            if let loadError {
+                LoadFailed(title: "Couldn't Load the Transcript", error: loadError) { await load() }
+            } else {
+                ProgressView()
+            }
+        } else if filter.isEmpty {
+            ContentUnavailableView("No Speech Found", systemImage: "waveform.slash")
+        } else {
+            ContentUnavailableView.search(text: filter)
         }
     }
 
@@ -578,8 +608,9 @@ struct TranscriptView: View {
         return layout {
             speaker(turn)
             Text(turn.text)
+                .font(.system(size: 13, design: font.design))
                 .textSelection(.enabled)
-                .lineSpacing(3)
+                .lineSpacing(roomy ? 7 : 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10)

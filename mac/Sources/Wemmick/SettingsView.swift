@@ -34,6 +34,10 @@ struct SettingsView: View {
     @State private var plaud: PlaudAccount?
     @State private var plaudSetupShown = false
     @AppStorage(Prefs.settingsTab) private var tab = SettingsTab.general
+    @AppStorage(Prefs.noteFont) private var noteFont = NoteFont.system
+    @AppStorage(Prefs.noteTextSize) private var noteTextSize = NoteText.standard
+    @AppStorage(Prefs.noteWidth) private var noteWidth = NoteWidth.standard
+    @AppStorage(Prefs.noteRoomy) private var noteRoomy = false
 
     private static let formWidth: CGFloat = 680
 
@@ -64,6 +68,7 @@ struct SettingsView: View {
         Form {
             switch tab {
             case .general: general(s)
+            case .appearance: appearance
             case .notes: notesTab(s)
             case .apps: apps(s)
             case .models: models(s)
@@ -190,6 +195,48 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
+
+    // how notes and transcripts read
+    @ViewBuilder
+    private var appearance: some View {
+        SettingsSection("Reading") {
+            Picker(selection: $noteFont) {
+                ForEach(NoteFont.allCases, id: \.self) { Text($0.label).tag($0) }
+            } label: {
+                Text("Font")
+                Text("For notes and transcripts. A note's markdown is always monospaced.")
+            }
+            LabeledContent {
+                TextSizeSlider(size: $noteTextSize)
+            } label: {
+                Text("Note text size")
+                Text("Also beside a note's project, and ⌘= and ⌘- in a note.")
+            }
+            Picker(selection: $noteWidth) {
+                ForEach(NoteWidth.allCases, id: \.self) { Text($0.label).tag($0) }
+            } label: {
+                Text("Text width")
+                Text("How far a meeting's page spreads out in a wide window.")
+            }
+            Toggle(isOn: $noteRoomy) {
+                Text("More space between lines")
+                Text("In notes and transcripts.")
+            }
+        }
+
+        SettingsSection("Preview") {
+            VStack(alignment: .leading, spacing: noteRoomy ? 13 : 8) {
+                Text("Discussion")
+                    .font(.system(size: noteTextSize * 1.35, weight: .semibold, design: noteFont.design))
+                Text("The team agreed to move the launch to March, so the new onboarding can be tested with a few customers first.")
+                    .font(.system(size: noteTextSize, design: noteFont.design))
+                    .lineSpacing(noteRoomy ? 7 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
         }
     }
 
@@ -838,6 +885,7 @@ struct SettingsView: View {
 // the settings page's tabs
 enum SettingsTab: String, CaseIterable {
     case general = "General"
+    case appearance = "Appearance"
     case notes = "Notes"
     case apps = "Apps"
     case models = "Models"

@@ -32,7 +32,11 @@ struct NoteView: View {
     @AppStorage(Prefs.askTodos) private var askTodos = true
     @AppStorage(Prefs.openAfterSend) private var openAfterSend = false
     @AppStorage(Prefs.noteMode) private var mode = NoteMode.preview
-    @AppStorage(Prefs.noteTextSize) private var textSize = 13.0
+    @AppStorage(Prefs.noteTextSize) private var textSize = NoteText.standard
+    @AppStorage(Prefs.noteFont) private var font = NoteFont.system
+    @AppStorage(Prefs.noteRoomy) private var roomy = false
+    // the markdown editor scrolls on its own, so the controls over it fold away as it does
+    @State private var editorScrolled = false
 
     private var job: Job? { store.noteJob(meetingId) ?? note?.job.flatMap { $0.running ? $0 : nil } }
     private var sent: Bool { note?.sentPath != nil }
@@ -49,9 +53,7 @@ struct NoteView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MeetingHeader(meetingId: meetingId, about: about, tab: $tab) {
-                if note?.exists == true && job == nil { actions }
-            }
+            MeetingTitle(meetingId: meetingId, about: [about, status].filter { !$0.isEmpty }.joined(separator: " · "))
             page
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { narrow = $0 }
@@ -141,91 +143,137 @@ struct NoteView: View {
     }
 
     @ViewBuilder private var page: some View {
-        if let job {
-            VStack(spacing: 12) {
-                ProgressView(value: job.status == "processing" ? job.progress : nil)
-                    .frame(width: 260)
-                Text(job.step ?? "Waiting to write the note")
-                    .foregroundStyle(.secondary)
-            }
-        } else if let note, !note.exists {
-            writeForm
-        } else if note != nil {
-            editor
-        } else if let loadError {
-            LoadFailed(title: "Couldn't Load the Note", error: loadError) { await load() }
+        if job == nil, let note {
+            if note.exists { editor } else { writeForm }
         } else {
-            ProgressView()
+            VStack(spacing: 0) {
+                bar
+                    .padding(.top, MeetingBar<EmptyView>.top)
+                    .modifier(NoteColumn(scrolls: false))
+                Group {
+                    if let job {
+                        VStack(spacing: 12) {
+                            ProgressView(value: job.status == "processing" ? job.progress : nil)
+                                .frame(width: 260)
+                            Text(job.step ?? "Waiting to write the note")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let loadError {
+                        LoadFailed(title: "Couldn't Load the Note", error: loadError) { await load() }
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var bar: some View {
+        MeetingBar(tab: $tab) {
+            if note?.exists == true && job == nil { actions }
         }
     }
 
     // the note
 
     private var editor: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let banner = vaultBanner {
-                    Notice(text: banner.text, systemImage: banner.icon, tint: banner.tint) {
-                        if note?.vault == "conflict", !narrow { pullButton }
-                    }
-                    if note?.vault == "conflict", narrow { pullButton }
-                }
-                HStack(spacing: 10) {
-                    // in a narrow pane the project field keeps its room: the text size slider goes
-                    // first, then the status shortens
-                    projectField
-                        .layoutPriority(1)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            textSizeSlider
-                            statusText
-                        }
-                        statusText
-                    }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                if let choices = lookups?.topics { topicsRow(choices) }
-                if let mentions = note?.mentions, !mentions.isEmpty {
-                    MentionsRow(mentions: mentions) { link, dismiss in await answer(link: link, dismiss: dismiss) }
-                        // a different note's row starts folded
-                        .id(meetingId)
-                }
-            }
-            .padding(.bottom, 12)
-            .modifier(NoteColumn(scrolls: false))
+        Group {
             switch mode {
             case .preview:
-                NoteMarkdown(text: text, size: textSize, linksTranscript: true,
-                             // these are in the bar above, where they can be changed
-                             hiddenProperties: lookups?.topics == nil ? ["project"] : ["project", "topics"],
-                             pageTitles: [meetingId, store.meeting(meetingId)?.name ?? meetingId])
-                    .modifier(NoteColumn(scrolls: true, top: 4))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        controls
+                        NoteMarkdown(text: text, size: textSize, linksTranscript: true,
+                                     // these are in the controls above, where they can be changed
+                                     hiddenProperties: lookups?.topics == nil ? ["project"] : ["project", "topics"],
+                                     pageTitles: [meetingId, store.meeting(meetingId)?.name ?? meetingId],
+                                     font: font, roomy: roomy)
+                    }
+                }
+                .modifier(NoteColumn(scrolls: true, top: MeetingBar<EmptyView>.top))
             case .source:
-                TextEditor(text: $text)
-                    .font(.system(size: textSize, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    // the editor ignores content margins, and insets its text by 5 points itself
-                    .padding(.horizontal, -5)
-                    .modifier(NoteColumn(scrolls: false))
+                VStack(spacing: 0) {
+                    if !editorScrolled {
+                        controls
+                            .padding(.top, MeetingBar<EmptyView>.top)
+                            .modifier(NoteColumn(scrolls: false))
+                    }
+                    TextEditor(text: $text)
+                        .font(.system(size: textSize, design: .monospaced))
+                        .lineSpacing(roomy ? 5 : 0)
+                        .scrollContentBackground(.hidden)
+                        // swiftui doesn't report an editor's scrolling, but appkit does
+                        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didLiveScrollNotification)) { note in
+                            if let scroll = note.object as? NSScrollView { editorDidScroll(scroll) }
+                        }
+                        // the editor ignores content margins, and insets its text by 5 points itself
+                        .padding(.horizontal, -5)
+                        .modifier(NoteColumn(scrolls: false))
+                }
+                .onDisappear { editorScrolled = false }
             }
         }
         // links in the note open meetings here, web pages, obsidian and to-dos, and nothing else
         .environment(\.openURL, .wemmick(store))
         // a size picked when the stops were one point apart moves to the nearest stop
         .onAppear {
-            let lower = Self.textSizes.lowerBound
-            textSize = min(max(lower + ((textSize - lower) / Self.textStep).rounded() * Self.textStep, lower), Self.textSizes.upperBound)
+            let lower = NoteText.sizes.lowerBound
+            textSize = min(max(lower + ((textSize - lower) / NoteText.step).rounded() * NoteText.step, lower), NoteText.sizes.upperBound)
         }
         // cmd+= and cmd+- work whether or not the slider has room to show
         .background {
-            Button("Bigger") { textSize = min(textSize + Self.textStep, Self.textSizes.upperBound) }
+            Button("Bigger") { textSize = min(textSize + NoteText.step, NoteText.sizes.upperBound) }
                 .keyboardShortcut("=")
                 .opacity(0)
                 .allowsHitTesting(false)
-            Button("Smaller") { textSize = max(textSize - Self.textStep, Self.textSizes.lowerBound) }
+            Button("Smaller") { textSize = max(textSize - NoteText.step, NoteText.sizes.lowerBound) }
                 .keyboardShortcut("-")
                 .opacity(0)
                 .allowsHitTesting(false)
+        }
+    }
+
+    // the tabs and actions, then the note's project, text size, topics and people to link. these
+    // scroll away with the note, leaving its title
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            bar
+            if let banner = vaultBanner {
+                Notice(text: banner.text, systemImage: banner.icon, tint: banner.tint) {
+                    if note?.vault == "conflict", !narrow { pullButton }
+                }
+                if note?.vault == "conflict", narrow { pullButton }
+            }
+            HStack(spacing: 10) {
+                // in a narrow pane the project field keeps its room and the slider goes
+                projectField
+                    .layoutPriority(1)
+                ViewThatFits(in: .horizontal) {
+                    textSizeSlider
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if let choices = lookups?.topics { topicsRow(choices) }
+            if let mentions = note?.mentions, !mentions.isEmpty {
+                MentionsRow(mentions: mentions) { link, dismiss in await answer(link: link, dismiss: dismiss) }
+                    // a different note's row starts folded
+                    .id(meetingId)
+            }
+        }
+        .padding(.bottom, 16)
+    }
+
+    // folding the controls away makes the editor taller, so a short note, which would then have
+    // nothing left to scroll, keeps them
+    private func editorDidScroll(_ scroll: NSScrollView) {
+        guard let editor = scroll.documentView as? NSTextView else { return }
+        let offset = scroll.contentView.bounds.minY
+        if offset <= 2 {
+            editorScrolled = false
+        } else if offset > 24, editor.frame.height > scroll.contentView.bounds.height + 300 {
+            editorScrolled = true
         }
     }
 
@@ -234,36 +282,21 @@ struct NoteView: View {
             .buttonStyle(.pill)
     }
 
-    private var statusText: some View {
-        Text(status)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: 240, alignment: .trailing)
-            .help(status)
-    }
-
-    // eight sizes, two points apart, with the original 13 among them
-    private static let textSizes: ClosedRange<Double> = 11...25
-    private static let textStep = 2.0
-
-    // the note's text size, for both the formatted view and the markdown. cmd+= and cmd+- step it
+    // for both the formatted view and the markdown. cmd+= and cmd+- step it
     private var textSizeSlider: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "textformat.size.smaller").foregroundStyle(.secondary)
-            Slider(value: $textSize, in: Self.textSizes, step: Self.textStep)
-                .controlSize(.mini)
-                .frame(width: 90)
-                .accessibilityLabel("Text Size")
-            Image(systemName: "textformat.size.larger").foregroundStyle(.secondary)
-        }
-        .help("Text size")
+        TextSizeSlider(size: $textSize)
+            .controlSize(.mini)
+            .help("Text size")
     }
 
+    // at the end of the line over the title: when it was last saved, or what wrote it
     private var status: String {
+        guard note?.exists == true, job == nil else { return "" }
         if text != saved { return "Edited" }
-        if let edited = note?.edited { return "Saved \(edited.prefix(16).replacingOccurrences(of: "T", with: " "))" }
+        if let edited = note?.edited {
+            // spaces that don't break, so the line wraps before it rather than inside it
+            return "Saved\u{a0}\(edited.prefix(16).replacingOccurrences(of: "T", with: "\u{a0}"))"
+        }
         if let model = note?.model { return "Written by \(model.split(separator: "/").last ?? "")" }
         return ""
     }
@@ -422,57 +455,69 @@ struct NoteView: View {
 
     private var writeForm: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Project").foregroundStyle(.secondary)
-                        projectField
-                    }
-                    GridRow {
-                        Text("Model").foregroundStyle(.secondary)
-                        Picker("Model", selection: $backend) {
-                            Text("Local").tag("local")
-                            Text("Claude").tag("claude")
-                                .disabled(lookups?.claudeReady != true)
+            VStack(alignment: .leading, spacing: 8) {
+                bar
+                VStack(alignment: .leading, spacing: 14) {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                        GridRow {
+                            Text("Project").foregroundStyle(.secondary)
+                            projectField
                         }
-                        .labelsHidden()
-                        .fixedSize()
-                    }
-                    GridRow {
-                        Text("Template").foregroundStyle(.secondary)
-                        Picker("Template", selection: $template) {
-                            ForEach(lookups?.templates ?? [], id: \.self) { Text($0).tag($0) }
+                        GridRow {
+                            Text("Model").foregroundStyle(.secondary)
+                            Picker("Model", selection: $backend) {
+                                Text("Local").tag("local")
+                                Text("Claude").tag("claude")
+                                    .disabled(lookups?.claudeReady != true)
+                            }
+                            .labelsHidden()
+                            .fixedSize()
                         }
-                        .labelsHidden()
-                        .fixedSize()
+                        GridRow {
+                            Text("Template").foregroundStyle(.secondary)
+                            Picker("Template", selection: $template) {
+                                ForEach(lookups?.templates ?? [], id: \.self) { Text($0).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
                     }
+                    Text(lookups?.claudeReady == true ? "Claude reads the transcript text only, never the audio."
+                         : "Add your Anthropic API key in Settings to use Claude.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button("Write Note") { Task { await write() } }
+                        .buttonStyle(.primary)
                 }
-                Text(lookups?.claudeReady == true ? "Claude reads the transcript text only, never the audio."
-                     : "Add your Anthropic API key in Settings to use Claude.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Button("Write Note") { Task { await write() } }
-                    .buttonStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .card()
         }
-        .modifier(NoteColumn(scrolls: true, top: 4))
+        .modifier(NoteColumn(scrolls: true, top: MeetingBar<EmptyView>.top))
     }
 
     @ViewBuilder
     private var projectField: some View {
         if projectPicked && !project.isEmpty {
             HStack(spacing: 5) {
+                // with a projects page the name opens it there, and the arrow changes it
                 Button {
-                    projectPicked = false
-                    projectFocused = true
+                    if store.hasProjects { Task { await store.openLinked(project, from: "project") } } else { changeProject() }
                 } label: {
                     Label(project, systemImage: "folder")
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
-                .help("Change the project")
+                .pointerStyle(store.hasProjects ? .link : .default)
+                .help(store.hasProjects ? "Show \(project)" : "Change the project")
+                if store.hasProjects {
+                    Button(action: changeProject) {
+                        Label("Change Project", systemImage: "chevron.down.circle.fill").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Change the project")
+                }
                 Button { Task { await pickProject("") } } label: {
                     Label("Clear Project", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                 }
@@ -505,6 +550,11 @@ struct NoteView: View {
                 .fieldBox(focused: projectFocused)
                 .frame(minWidth: 140, maxWidth: 280)
         }
+    }
+
+    private func changeProject() {
+        projectPicked = false
+        projectFocused = true
     }
 
     // the note's topics as pills, with a menu to add more. the first ones are the model's suggestions
@@ -848,20 +898,87 @@ extension View {
     }
 }
 
-// the column every tab of a meeting's page keeps to, the header's too: at most about 730 points
-// of text, centered
+// how notes and transcripts read, chosen in settings
+
+enum NoteFont: String, CaseIterable {
+    case system, serif, rounded, monospaced
+
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .serif: "Serif"
+        case .rounded: "Rounded"
+        case .monospaced: "Monospaced"
+        }
+    }
+
+    var design: Font.Design {
+        switch self {
+        case .system: .default
+        case .serif: .serif
+        case .rounded: .rounded
+        case .monospaced: .monospaced
+        }
+    }
+}
+
+enum NoteWidth: String, CaseIterable {
+    case standard, wide, full
+
+    var label: String {
+        switch self {
+        case .standard: "Standard"
+        case .wide: "Wide"
+        case .full: "Full Width"
+        }
+    }
+
+    // the most the text takes up, however wide the pane
+    var points: CGFloat {
+        switch self {
+        case .standard: 732
+        case .wide: 980
+        case .full: .infinity
+        }
+    }
+}
+
+// the note's text size: eight sizes, two points apart, with the original 13 among them
+enum NoteText {
+    static let standard = 13.0
+    static let sizes: ClosedRange<Double> = 11...25
+    static let step = 2.0
+}
+
+struct TextSizeSlider: View {
+    @Binding var size: Double
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "textformat.size.smaller").foregroundStyle(.secondary)
+            Slider(value: $size, in: NoteText.sizes, step: NoteText.step)
+                .labelsHidden()
+                .frame(width: 90)
+                .accessibilityLabel("Text Size")
+            Image(systemName: "textformat.size.larger").foregroundStyle(.secondary)
+        }
+    }
+}
+
+// the column every tab of a meeting's page keeps to, the title's too: as wide as settings says,
+// centered
 struct NoteColumn: ViewModifier {
     // a scroll view takes the margins inside, so its scroller stays at the pane's edge
     let scrolls: Bool
     // the space over what scrolls
     var top = Self.margin
     @State private var width: CGFloat = 0
+    @AppStorage(Prefs.noteWidth) private var textWidth = NoteWidth.standard
 
-    static let textWidth: CGFloat = 732
     static let margin: CGFloat = 20
 
     func body(content: Content) -> some View {
-        let side = max(Self.margin, (width - Self.textWidth) / 2)
+        let side = max(Self.margin, (width - textWidth.points) / 2)
         Group {
             if scrolls {
                 content
@@ -885,6 +1002,10 @@ enum Prefs {
     // whether a note shows formatted or as markdown to edit
     static let noteMode = "noteMode"
     static let noteTextSize = "noteTextSize"
+    // the font, column width and line spacing of notes and transcripts
+    static let noteFont = "noteFont"
+    static let noteWidth = "noteWidth"
+    static let noteRoomy = "noteRoomyLines"
     // whether the plaud list leaves out recordings already imported
     static let hideImported = "plaudHideImported"
     // the plaud page, shown only when the plaud cli is installed too

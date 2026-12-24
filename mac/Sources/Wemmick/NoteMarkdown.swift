@@ -16,6 +16,9 @@ struct NoteMarkdown: View {
     // heading at the very top would only repeat
     var hiddenProperties: Set<String> = []
     var pageTitles: Set<String> = []
+    // the font and line spacing chosen in settings
+    var font = NoteFont.system
+    var roomy = false
     // the text taken apart, again only when it changes rather than on every redraw
     @State private var parsed: (properties: [Property], blocks: [Block]) = ([], [])
     @State private var parsedText: String?
@@ -36,24 +39,25 @@ struct NoteMarkdown: View {
         case code(String)
     }
 
-    // the margins come from the scroll view's content margins, set by the note's pane
+    private var extra: CGFloat { roomy ? 5 : 0 }
+
+    // goes in the scroll view of the note's pane, under the pane's own controls
     var body: some View {
         // until the cache catches up, such as on the first draw, parse here so nothing flashes blank
         let (allProperties, allBlocks) = parsedText == text ? parsed : Self.parse(text)
         let properties = allProperties.filter { !hiddenProperties.contains($0.key) }
         let blocks = repeatsTitle(allBlocks.first) ? Array(allBlocks.dropFirst()) : allBlocks
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if !properties.isEmpty { propertiesBox(properties) }
-                ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-                    view(block)
-                        .padding(.top, i == 0 ? 0 : Self.gap(blocks[i - 1], block))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if !properties.isEmpty { propertiesBox(properties) }
+            ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
+                view(block)
+                    .padding(.top, i == 0 ? 0 : Self.gap(blocks[i - 1], block) + extra)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.system(size: size))
-            .textSelection(.enabled)
         }
+        .font(.system(size: size, design: font.design))
+        .lineSpacing(extra)
+        .textSelection(.enabled)
         .onChange(of: text, initial: true) { parse() }
     }
 
@@ -86,7 +90,7 @@ struct NoteMarkdown: View {
                 }
             }
         }
-        .font(.system(size: size - 1))
+        .font(.system(size: size - 1, design: font.design))
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { Divider() }
@@ -120,13 +124,18 @@ struct NoteMarkdown: View {
         } else {
             FlowLayout(spacing: 6, trailing: false) {
                 ForEach(p.values, id: \.self) { value in
-                    let name = Self.unlink(value)
-                    if name != value {
-                        Text(name)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .foregroundStyle(Theme.accent)
-                            .background(Theme.accentSoft, in: Capsule())
+                    if let link = Self.link(value) {
+                        Button { Task { await store.openLinked(link.target, from: p.key) } } label: {
+                            Text(link.name)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .foregroundStyle(Theme.accent)
+                                .background(Theme.accentSoft, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .pointerStyle(.link)
+                        .help("Show \(link.target)")
                     } else {
                         Text(value)
                     }
@@ -137,10 +146,13 @@ struct NoteMarkdown: View {
 
     private func openTranscript() { store.showTab = .transcript }
 
-    // '[[Name]]' or '[[Name|alias]]' as the name shown, anything else as it is
-    private static func unlink(_ value: String) -> String {
-        guard let m = value.firstMatch(of: #/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/#) else { return value }
-        return String(m.2 ?? m.1)
+    // '[[Name]]', '[[Folder/Name]]' or '[[Name|alias]]' as the name shown and the note it links
+    // to, nil for anything else
+    private static func link(_ value: String) -> (name: String, target: String)? {
+        guard let m = value.firstMatch(of: #/^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/#) else { return nil }
+        let note = m.1.split(separator: "#").first ?? m.1
+        let target = String(note.split(separator: "/").last ?? note).trimmingCharacters(in: .whitespaces)
+        return (String(m.2 ?? m.1), target)
     }
 
     private static func split(_ text: String) -> ([Property], String) {
@@ -259,7 +271,7 @@ struct NoteMarkdown: View {
         case .heading(let n, let s):
             Text(Self.inline(s, accent: Theme.accent))
                 .font(.system(size: size * (n == 1 ? 1.75 : n == 2 ? 1.35 : n == 3 ? 1.15 : 1),
-                              weight: n == 1 ? .bold : .semibold))
+                              weight: n == 1 ? .bold : .semibold, design: font.design))
                 .padding(.top, n <= 2 ? 10 : 4)
         case .bullet(let level, let s, let checked):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -288,11 +300,11 @@ struct NoteMarkdown: View {
         case .rule:
             Divider().padding(.vertical, 6)
         case .paragraph(let s):
-            Text(Self.inline(s, accent: Theme.accent)).lineSpacing(2)
+            Text(Self.inline(s, accent: Theme.accent)).lineSpacing(2 + extra)
         case .code(let s):
             Text(s)
                 .font(.system(size: size - 1, design: .monospaced))
-                .lineSpacing(3)
+                .lineSpacing(3 + extra)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

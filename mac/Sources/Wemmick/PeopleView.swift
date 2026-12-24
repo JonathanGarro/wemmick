@@ -62,6 +62,12 @@ struct PeopleList: View {
         }
         .deletePerson($deleting)
         .sheet(item: $merging) { MergePersonSheet(person: $0) }
+        .onChange(of: store.peopleSearch, initial: true) {
+            if let asked = store.peopleSearch {
+                search = asked
+                store.peopleSearch = nil
+            }
+        }
         .task { await store.loadPeople() }
     }
 }

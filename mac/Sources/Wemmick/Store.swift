@@ -73,6 +73,8 @@ final class Store {
         }
     }
     var personSelection: String?
+    // a search for the people page to open with, such as an organization clicked in a note
+    var peopleSearch: String?
     var people: [Person] = []
     let chat = Chat()
     let updates = Updates()
@@ -672,6 +674,49 @@ final class Store {
     }
 
     func person(_ id: String?) -> Person? { people.first { $0.personId == id } }
+
+    // a name clicked in a note's properties opens its page here: a person or project its own, and
+    // an organization or team the people in it. a property with some other name, from a template
+    // of your own, is tried as each
+    func openLinked(_ name: String, from property: String) async {
+        let key = property.lowercased()
+        let project = key.hasPrefix("project"), topic = key.hasPrefix("topic")
+        let group = key.hasPrefix("organi") || key.hasPrefix("team")
+        let known = project || topic || group || key.hasPrefix("people") || key.hasPrefix("person") || key.hasPrefix("attendee")
+        func same(_ other: String) -> Bool { other.localizedCaseInsensitiveCompare(name) == .orderedSame }
+
+        if project || !known, hasProjects {
+            await loadProjects()
+            if let found = projectIndex?.projects.first(where: { same($0.name) }) {
+                projectSelection = found.name
+                section = .projects
+                return
+            }
+        }
+        if topic || !known, hasTopics {
+            await loadTopics()
+            if let found = topics?.first(where: { same($0.name) }) {
+                topicSelection = found.name
+                section = .topics
+                return
+            }
+        }
+        if !project && !topic {
+            await loadPeople()
+            if !group, let found = people.first(where: { same($0.name) }) {
+                personSelection = found.personId
+                section = .people
+                return
+            }
+            if group || !known, people.contains(where: { ($0.organizationList + $0.teamList).contains(where: same) }) {
+                personSelection = nil
+                peopleSearch = name
+                section = .people
+                return
+            }
+        }
+        show(group ? "No one in People is in \(name)" : "\(name) isn't in \(project ? "Projects" : topic ? "Topics" : "People")")
+    }
 
     // forget a person and their voice entries. past transcripts keep the name as text
     func deletePerson(_ person: Person) async {

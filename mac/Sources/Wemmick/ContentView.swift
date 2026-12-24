@@ -754,23 +754,22 @@ struct MeetingRow: View {
     let meeting: Meeting
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             // the same row style as the other lists
             Text(meeting.name)
                 .font(.headline)
                 .lineLimit(2)
-            Text(details)
-                .font(.subheadline)
-                .rowSecondary()
-                .lineLimit(1)
-            // the badges get a line of their own, so a narrow list doesn't squeeze them into the date
             HStack(spacing: 6) {
+                Text(details)
+                    .font(.subheadline)
+                    .rowSecondary()
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                TodoBadge(meeting: meeting)
                 if meeting.archived == nil {
                     StageBadge(stage: store.stage(meeting))
                 }
-                TodoBadge(meeting: meeting)
             }
-            .padding(.top, 2)
             if let project = meeting.project {
                 Text(project)
                     .font(.subheadline)
@@ -781,7 +780,16 @@ struct MeetingRow: View {
     }
 
     private var details: String {
-        [meeting.date, meeting.minutes.map { "\(Int($0.rounded())) min" }].compactMap { $0 }.joined(separator: " · ")
+        [meeting.date.map(Self.short), meeting.minutes.map { "\(Int($0.rounded())) min" }].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    // 2026-12-23 as Dec 23, with the year only when it's another one
+    private static func short(_ date: String) -> String {
+        guard let day = try? Date(date, strategy: .iso8601.year().month().day()) else { return date }
+        // read as midnight utc, so it's written in utc too, or it would be the day before here
+        var style = Date.FormatStyle(timeZone: .gmt).month(.abbreviated).day()
+        if date.prefix(4) != String(Calendar.current.component(.year, from: .now)) { style = style.year() }
+        return day.formatted(style)
     }
 }
 
@@ -872,24 +880,23 @@ extension View {
     }
 }
 
-// whether a meeting's to-dos went to the to-do app
+// how many of a meeting's to-dos went to the to-do app, when any did
 struct TodoBadge: View {
     @Environment(Store.self) private var store
     let meeting: Meeting
 
     var body: some View {
-        if store.todoApp == nil {
-            EmptyView()
-        } else if let sent = meeting.todosSent, sent > 0 {
-            Label("\(Int(sent)) sent", systemImage: "checkmark.circle")
-                .font(.caption.weight(.medium))
-                .rowSecondary()
-                .help("To-dos sent from this meeting")
-        } else if let checked = meeting.todosChecked {
-            Text("no to-dos")
-                .font(.caption)
-                .rowSecondary()
-                .help("Checked \(checked.prefix(10))")
+        if store.todoApp != nil, let sent = meeting.todosSent, sent > 0 {
+            HStack(spacing: 3) {
+                Image(systemName: "checkmark.circle")
+                Text("\(Int(sent))").monospacedDigit()
+            }
+            .font(.caption.weight(.medium))
+            .rowSecondary()
+            .fixedSize()
+            .help("\(count(sent, "to-do")) sent from this meeting")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(count(sent, "to-do")) sent")
         }
     }
 }
